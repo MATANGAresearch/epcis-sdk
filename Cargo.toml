@@ -6,6 +6,7 @@ members = [
     "epcis-hash",
     "epcis-translate",
     "epcis-cli",
+    "epcis-simulator",
 ]
 
 [workspace.package]

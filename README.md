@@ -27,6 +27,7 @@ This workspace consists of four modular crates:
 2. **[`epcis-hash`](./epcis-hash)**: Deterministic, representation-agnostic canonical SHA-256 event hashing conforming to GS1 and `OpenEPCIS` specifications. Supports both XML and JSON/JSON-LD input payloads.
 3. **[`epcis-translate`](./epcis-translate)**: Zero-allocation, bidirectional translators for converting GS1 keys (SGTIN, SSCC, SGLN, GRAI, GIAI) between EPC URN and GS1 Digital Link path formats without heap allocation.
 4. **[`epcis-cli`](./epcis-cli)**: A command line binary wrapper for running event hashing and GS1 identifier translation directly from the terminal.
+5. **[`epcis-simulator`](./epcis-simulator)**: A digital-twin event generator (unpublished) that simulates production runs at the fictional Skippy Foods facility and captures EPCIS 2.0 events into an OpenEPCIS repository — built entirely on the typed models above.
 
 ---
 

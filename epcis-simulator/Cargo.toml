@@ -1,0 +1,20 @@
+[package]
+name = "epcis-simulator"
+version = { workspace = true }
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Digital twin EPCIS event generator for the Skippy Foods demo facility"
+publish = false
+
+[dependencies]
+epcis-models = { path = "../epcis-models" }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+clap = { version = "4.6.1", features = ["derive", "env"] }
+ureq = "3"
+fastrand = "2"
+
+[dev-dependencies]
+epcis-hash = { path = "../epcis-hash" }

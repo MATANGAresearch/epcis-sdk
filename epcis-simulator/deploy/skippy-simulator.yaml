@@ -1,0 +1,40 @@
+# Rust replacement for the Python ConfigMap-based skippy-simulator: the
+# scenario is compiled into the image, so no script ConfigMap is needed.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: skippy-simulator
+  namespace: openepcis
+  labels:
+    app: skippy-simulator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: skippy-simulator
+  template:
+    metadata:
+      labels:
+        app: skippy-simulator
+    spec:
+      containers:
+      - name: simulator
+        # Push the image built from epcis-simulator/deploy/Dockerfile to your
+        # registry and pin it here.
+        image: ghcr.io/matangaresearch/skippy-simulator:0.2.0
+        env:
+        - name: CAPTURE_URL
+          value: "http://openepcis-rest-api:8080/capture"
+        - name: INTERVAL_SECS
+          value: "600"
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
