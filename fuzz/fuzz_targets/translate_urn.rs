@@ -1,4 +1,4 @@
-//! All URN parsers must return Err on malformed input, never panic.
+//! All URN, TDS-96 hex, and GS1 Element String parsers must return Err on malformed input, never panic.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -22,5 +22,6 @@ fuzz_target!(|data: &[u8]| {
         let _ = Upui::from_urn(s).map(|k| (k.to_urn(), k.to_digital_link("https://id.gs1.org")));
         let _ = Cpi::from_urn(s).map(|k| (k.to_urn(), k.to_digital_link("https://id.gs1.org")));
         let _ = Lgtin::from_urn(s).map(|k| (k.to_urn(), k.to_digital_link("https://id.gs1.org")));
+        let _ = Tds96::from_hex(s).map(|t| (t.to_hex(), t.to_urn()));
     }
 });

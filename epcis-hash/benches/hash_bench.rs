@@ -1,3 +1,5 @@
+//! Criterion benchmarks for `epcis-hash`.
+
 use criterion::{Criterion, criterion_group, criterion_main};
 use epcis_hash::{canonicalize_json, canonicalize_xml};
 use std::hint::black_box;
@@ -42,13 +44,13 @@ fn bench_hashing(c: &mut Criterion) {
     c.bench_function("JSON Canonicalize", |b| {
         b.iter(|| {
             let _ = black_box(canonicalize_json(black_box(&json_val), true));
-        })
+        });
     });
 
     c.bench_function("XML Canonicalize", |b| {
         b.iter(|| {
             let _ = black_box(canonicalize_xml(black_box(xml_input), true));
-        })
+        });
     });
 }
 

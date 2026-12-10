@@ -6,23 +6,27 @@ rust-version = { workspace = true }
 authors = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
-description = "Zero-allocation bidirectional translators for GS1 identifiers (SGTIN, SSCC, SGLN, GIAI, GRAI)."
+description = "Zero-allocation bidirectional translators for GS1 identifiers (SGTIN, SSCC, SGLN, GRAI, GIAI, PGLN, GDTI, GSRN, GSRNP, SGCN, GINC, GSIN, ITIP, UPUI, CPI, LGTIN)."
 documentation = "https://docs.rs/epcis-translate"
 readme = "README.md"
 keywords = ["epcis", "gs1", "urn", "digital-link", "sgtin"]
 categories = ["parser-implementations", "encoding"]
 
 [dependencies]
-epcis-models = { workspace = true }
-serde = { workspace = true }
 wasm-bindgen = { workspace = true, optional = true }
 
-[features]
-wasm = ["dep:wasm-bindgen"]
+[lints]
+workspace = true
 
+[features]
+default = ["std"]
+std = ["alloc"]
+alloc = []
+wasm = ["std", "dep:wasm-bindgen"]
 
 [dev-dependencies]
 criterion = { workspace = true }
+proptest = { workspace = true }
 
 [[bench]]
 name = "translation_bench"

@@ -13,22 +13,26 @@ keywords = ["epcis", "gs1", "hash", "sha256", "canonicalization"]
 categories = ["encoding", "cryptography"]
 
 [dependencies]
-epcis-models = { workspace = true }
-serde = { workspace = true }
+epcis-models = { workspace = true, default-features = false }
+epcis-translate = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+sha3 = { workspace = true }
 chrono = { workspace = true }
-quick-xml = { workspace = true }
+quick-xml = { workspace = true, optional = true }
 regex = { workspace = true }
 thiserror = { workspace = true }
 wasm-bindgen = { workspace = true, optional = true }
 
+[lints]
+workspace = true
+
 [features]
+default = ["xml"]
+xml = ["dep:quick-xml", "epcis-models/xml"]
 wasm = ["dep:wasm-bindgen"]
 
-
 [dev-dependencies]
-epcis-translate = { workspace = true }
 criterion = { workspace = true }
 
 [[bench]]

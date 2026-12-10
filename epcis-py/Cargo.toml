@@ -1,0 +1,18 @@
+[package]
+name = "epcis-py"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+description = "PyO3 Python bindings for epcis-translate and epcis-hash."
+publish = false
+
+[lib]
+name = "epcis_sdk"
+crate-type = ["cdylib"]
+
+[dependencies]
+epcis-translate = { path = "../epcis-translate" }
+epcis-hash = { path = "../epcis-hash" }
+pyo3 = "0.24"
+serde_json = "1.0"

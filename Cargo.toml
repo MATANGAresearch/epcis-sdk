@@ -1,15 +1,17 @@
 [workspace]
 resolver = "2"
-exclude = ["fuzz"]
+exclude = ["fuzz", "epcis-py"]
 members = [
     "epcis-models",
     "epcis-hash",
     "epcis-translate",
+    "epcis-client",
+    "epcis-ffi",
     "epcis-cli",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 rust-version = "1.88"
 authors = ["Duma Mtungwa <duma@matangaresearch.com>"]
 edition = "2024"
@@ -18,15 +20,26 @@ repository = "https://github.com/MATANGAresearch/epcis-sdk"
 
 [workspace.dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = { version = "1.0.150", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 strum = { version = "0.28.0", features = ["derive"] }
-strum_macros = { version = "0.28.0" }
-sha2 = { version = "0.11.0" }
-quick-xml = { version = "0.41.0", features = ["serialize"] }
-regex = { version = "1.12.4" }
-thiserror = { version = "2.0.18" }
-wasm-bindgen = { version = "0.2.126" }
+sha2 = { version = "0.11.3" }
+sha3 = { version = "0.11.0" }
+quick-xml = { version = "0.42.0" }
+regex = { version = "1.13.2" }
+thiserror = { version = "2.0.21" }
+wasm-bindgen = { version = "0.2.130" }
 criterion = { version = "0.8.2" }
-epcis-models = { path = "./epcis-models", version = "0.2.0" }
-epcis-translate = { path = "./epcis-translate", version = "0.2.0" }
+clap = { version = "4.6.10", features = ["derive"] }
+proptest = { version = "1.12.0" }
+epcis-models = { path = "./epcis-models", version = "0.3.0" }
+epcis-translate = { path = "./epcis-translate", version = "0.3.0" }
+epcis-hash = { path = "./epcis-hash", version = "0.3.0" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"

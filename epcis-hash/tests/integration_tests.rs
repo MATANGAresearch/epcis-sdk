@@ -1,3 +1,5 @@
+#![allow(missing_docs)]
+
 use chrono::{TimeZone, Utc};
 use epcis_hash::compute_canonical_hash;
 use epcis_models::{
@@ -133,6 +135,7 @@ fn test_sensor_document_roundtrip_preserves_all_fields() {
     }
 }
 
+#[cfg(feature = "xml")]
 #[test]
 fn test_native_xml_parsing_is_semantically_faithful() {
     use std::fs;
@@ -193,6 +196,7 @@ fn test_native_xml_parsing_is_semantically_faithful() {
     );
 }
 
+#[cfg(feature = "xml")]
 #[test]
 fn test_query_document_xml_parsing_is_semantically_faithful() {
     use epcis_models::EPCISQueryDocument;
@@ -207,13 +211,7 @@ fn test_query_document_xml_parsing_is_semantically_faithful() {
         let xml = fs::read_to_string(file).unwrap();
         let doc = EPCISQueryDocument::from_xml(&xml)
             .unwrap_or_else(|e| panic!("from_xml failed for {file}: {e}"));
-        assert!(
-            !doc.epcis_body
-                .query_results
-                .results_body
-                .event_list
-                .is_empty()
-        );
+        assert_ne!(doc.epcis_body.query_results.results_body.event_list, []);
 
         let json_val = serde_json::to_value(&doc).unwrap();
         let from_typed = epcis_hash::canonicalize_json(&json_val, true).unwrap();
@@ -261,6 +259,7 @@ fn test_typed_transformation_event_hash_matches_spec_json() {
     assert_eq!(typed_hash, spec_hash);
 }
 
+#[cfg(feature = "xml")]
 #[test]
 fn test_xml_default_namespace_hashes_like_prefixed() {
     // The same event expressed three ways must produce the same pre-hash:
@@ -480,16 +479,23 @@ fn test_new_key_types_reject_invalid_input() {
     );
 }
 
+fn canonicalize_vector_payload(
+    ext: &str,
+    file_content: &str,
+) -> Result<String, epcis_hash::EpcisHashError> {
+    #[cfg(feature = "xml")]
+    if ext == "xml" {
+        return epcis_hash::canonicalize_xml(file_content, true);
+    }
+    let _ = ext;
+    let json_val = serde_json::from_str(file_content)?;
+    epcis_hash::canonicalize_json(&json_val, true)
+}
+
 #[test]
 fn test_standard_vectors() {
     use std::fs;
     use std::path::Path;
-
-    let dir_path = "../research-repos/epcis-python/tests/examples";
-    assert!(
-        Path::new(dir_path).exists(),
-        "Cloned examples directory not found!"
-    );
 
     // The upstream .prehashes files for these vectors are corrupted (verified
     // byte-level: one truncated mid-token, one with garbled interleaved text),
@@ -500,6 +506,12 @@ fn test_standard_vectors() {
         "epcisDocWithDefaultSchemaInContext.jsonld",
     ];
 
+    let dir_path = "../research-repos/epcis-python/tests/examples";
+    assert!(
+        Path::new(dir_path).exists(),
+        "Cloned examples directory not found!"
+    );
+
     let entries = fs::read_dir(dir_path).unwrap();
     let mut num_tested = 0;
 
@@ -508,7 +520,7 @@ fn test_standard_vectors() {
         let path = entry.path();
         let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
 
-        if ext == "jsonld" || ext == "json" || ext == "xml" {
+        if ext == "jsonld" || ext == "json" || (cfg!(feature = "xml") && ext == "xml") {
             let file_name = path.file_name().unwrap().to_str().unwrap();
             let file_content = fs::read_to_string(&path).unwrap();
 
@@ -517,41 +529,32 @@ fn test_standard_vectors() {
             if prehashes_path.exists() && !CORRUPT_UPSTREAM_PREHASHES.contains(&file_name) {
                 let expected_prehashes = fs::read_to_string(&prehashes_path)
                     .unwrap()
-                    .replace("\r", "");
+                    .replace('\r', "");
                 let expected_lines: Vec<&str> = expected_prehashes
                     .lines()
                     .filter(|s| !s.is_empty())
                     .collect();
 
-                let actual_prehashes_str = if ext == "xml" {
-                    epcis_hash::canonicalize_xml(&file_content, true)
-                } else {
-                    let json_val = serde_json::from_str(&file_content).unwrap();
-                    epcis_hash::canonicalize_json(&json_val, true)
-                };
-
-                match actual_prehashes_str {
+                match canonicalize_vector_payload(ext, &file_content) {
                     Ok(prehash_str) => {
                         let actual_lines: Vec<&str> =
                             prehash_str.lines().filter(|s| !s.is_empty()).collect();
                         assert_eq!(
                             actual_lines.len(),
                             expected_lines.len(),
-                            "Number of events mismatch for {}",
-                            file_name
+                            "Number of events mismatch for {file_name}"
                         );
                         for (i, (actual, expected)) in
                             actual_lines.iter().zip(expected_lines.iter()).enumerate()
                         {
                             assert_eq!(
                                 actual, expected,
-                                "Pre-hash mismatch for {} event {}",
-                                file_name, i
+                                "Pre-hash mismatch for {file_name} event {i}"
                             );
                         }
                     }
                     Err(e) => {
-                        panic!("Failed to canonicalize {}: {}", file_name, e);
+                        panic!("Failed to canonicalize {file_name}: {e}");
                     }
                 }
             }
@@ -559,25 +562,17 @@ fn test_standard_vectors() {
             // 2. Verify hashes if exists
             let hashes_path = path.with_extension("hashes");
             if hashes_path.exists() {
-                let expected_hashes = fs::read_to_string(&hashes_path).unwrap().replace("\r", "");
+                let expected_hashes = fs::read_to_string(&hashes_path).unwrap().replace('\r', "");
                 let expected_lines: Vec<&str> =
                     expected_hashes.lines().filter(|s| !s.is_empty()).collect();
 
-                let actual_prehashes_str = if ext == "xml" {
-                    epcis_hash::canonicalize_xml(&file_content, true)
-                } else {
-                    let json_val = serde_json::from_str(&file_content).unwrap();
-                    epcis_hash::canonicalize_json(&json_val, true)
-                };
-
-                if let Ok(prehash_str) = actual_prehashes_str {
+                if let Ok(prehash_str) = canonicalize_vector_payload(ext, &file_content) {
                     let actual_lines: Vec<&str> =
                         prehash_str.lines().filter(|s| !s.is_empty()).collect();
                     assert_eq!(
                         actual_lines.len(),
                         expected_lines.len(),
-                        "Number of hashes mismatch for {}",
-                        file_name
+                        "Number of hashes mismatch for {file_name}"
                     );
                     for (i, (actual_pre, expected)) in
                         actual_lines.iter().zip(expected_lines.iter()).enumerate()
@@ -585,8 +580,7 @@ fn test_standard_vectors() {
                         let actual_hash = epcis_hash::compute_hash_from_prehash(actual_pre);
                         assert_eq!(
                             actual_hash, *expected,
-                            "Hash mismatch for {} event {}",
-                            file_name, i
+                            "Hash mismatch for {file_name} event {i}"
                         );
                     }
                 }
@@ -596,6 +590,214 @@ fn test_standard_vectors() {
         }
     }
 
-    println!("Successfully validated {} test vectors.", num_tested);
+    println!("Successfully validated {num_tested} test vectors.");
     assert!(num_tested > 10, "Should test at least 10 vectors");
+}
+
+#[cfg(feature = "xml")]
+#[test]
+fn test_certification_info_and_transformation_persistent_disposition_hash_parity() {
+    use epcis_models::{
+        CertificationInfo, PersistentDisposition, StandardDisposition, TransformationEvent,
+    };
+
+    let event_time = Utc.with_ymd_and_hms(2023, 1, 11, 11, 0, 0).unwrap();
+
+    // 1. ObjectEvent with single and multiple certificationInfo URIs
+    let mut obj = ObjectEvent::new(event_time, "+01:00".to_string(), Action::Observe);
+    obj.certification_info = Some(CertificationInfo::from(
+        "https://accreditation-council.example.org/certificate/ABC12345",
+    ));
+    let obj_typed_hash = compute_canonical_hash(&EPCISEvent::from(obj.clone())).unwrap();
+    let obj_doc = EPCISDocument::new(vec![EPCISEvent::from(obj)]);
+    let obj_xml_prehash = epcis_hash::canonicalize_xml(&obj_doc.to_xml().unwrap(), true).unwrap();
+    assert_eq!(
+        obj_typed_hash,
+        epcis_hash::compute_hash_from_prehash(&obj_xml_prehash)
+    );
+
+    let mut obj_multi = ObjectEvent::new(event_time, "+01:00".to_string(), Action::Observe);
+    obj_multi.certification_info = Some(CertificationInfo::from(vec![
+        "https://example.org/cert/b".to_string(),
+        "https://example.org/cert/a".to_string(),
+    ]));
+    let multi_typed_hash = compute_canonical_hash(&EPCISEvent::from(obj_multi.clone())).unwrap();
+    let multi_doc = EPCISDocument::new(vec![EPCISEvent::from(obj_multi)]);
+    let multi_xml_prehash =
+        epcis_hash::canonicalize_xml(&multi_doc.to_xml().unwrap(), true).unwrap();
+    assert_eq!(
+        multi_typed_hash,
+        epcis_hash::compute_hash_from_prehash(&multi_xml_prehash)
+    );
+
+    // 2. TransformationEvent with persistentDisposition + certificationInfo
+    let mut tx = TransformationEvent::new(event_time, "+01:00".to_string());
+    tx.certification_info = Some(CertificationInfo::from("https://example.org/cert/tx"));
+    tx.persistent_disposition = Some(PersistentDisposition {
+        set: Some(vec![Disposition::from(StandardDisposition::Conformant)]),
+        unset: Some(vec![Disposition::from(StandardDisposition::Unavailable)]),
+    });
+    let tx_typed_hash = compute_canonical_hash(&EPCISEvent::from(tx.clone())).unwrap();
+    let tx_doc = EPCISDocument::new(vec![EPCISEvent::from(tx)]);
+    let tx_xml_prehash = epcis_hash::canonicalize_xml(&tx_doc.to_xml().unwrap(), true).unwrap();
+    assert_eq!(
+        tx_typed_hash,
+        epcis_hash::compute_hash_from_prehash(&tx_xml_prehash)
+    );
+}
+
+#[test]
+fn test_cbv_versions_and_all_hash_algorithms() {
+    use epcis_hash::{
+        CbvVersion, HashAlgorithm, HashOptions, canonicalize_json_with_options,
+        compute_canonical_hash_with_options, compute_hash_from_prehash_with_options,
+    };
+
+    let json_val = serde_json::json!({
+        "@context": ["https://ref.gs1.org/standards/epcis/2.0.0/epcis-context.jsonld", { "ex": "https://example.com/ns/" }],
+        "type": "ObjectEvent",
+        "eventTime": "2024-01-01T00:00:00Z",
+        "eventTimeZoneOffset": "+00:00",
+        "action": "OBSERVE",
+        "bizTransactionList": [
+            {"type": "urn:epcglobal:cbv:btt:po", "bizTransaction": "http://example.com/po/1"}
+        ],
+        "ex:lot": "A1"
+    });
+
+    let p12 = canonicalize_json_with_options(&json_val, CbvVersion::Cbv1_2).unwrap();
+    let p20 = canonicalize_json_with_options(&json_val, CbvVersion::Cbv2_0).unwrap();
+    let p21 = canonicalize_json_with_options(&json_val, CbvVersion::Cbv2_1).unwrap();
+
+    assert!(!p12.contains("https://example.com/ns/"));
+    assert!(p20.contains("{https://example.com/ns/}lot=A1"));
+    assert!(p21.contains("{https://example.com/ns/}lot=A1"));
+    // CBV 2.0 places user extensions after bizTransactionList residuals, whereas CBV 2.1 inlines them.
+    let biz_idx_20 = p20.find("bizTransactionList").unwrap();
+    let ext_idx_20 = p20.find("{https://example.com/ns/}lot").unwrap();
+    let biz_idx_21 = p21.find("bizTransactionList").unwrap();
+    let ext_idx_21 = p21.find("{https://example.com/ns/}lot").unwrap();
+    assert!(ext_idx_20 > biz_idx_20);
+    assert!(ext_idx_21 < biz_idx_21);
+
+    let event_time = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+    let evt = EPCISEvent::ObjectEvent(ObjectEvent::new(event_time, "+00:00", Action::Observe));
+
+    for (algo, prefix, hex_len) in [
+        (HashAlgorithm::Sha224, "ni:///sha-224;", 56),
+        (HashAlgorithm::Sha256, "ni:///sha-256;", 64),
+        (HashAlgorithm::Sha384, "ni:///sha-384;", 96),
+        (HashAlgorithm::Sha512, "ni:///sha-512;", 128),
+        (HashAlgorithm::Sha3_256, "ni:///sha3-256;", 64),
+        (HashAlgorithm::Sha3_384, "ni:///sha3-384;", 96),
+        (HashAlgorithm::Sha3_512, "ni:///sha3-512;", 128),
+    ] {
+        let opts = HashOptions::new(CbvVersion::Cbv2_1, algo);
+        let h = compute_canonical_hash_with_options(&evt, opts).unwrap();
+        assert!(h.starts_with(prefix), "expected {prefix} in {h}");
+        assert!(h.ends_with("?ver=CBV2.1"), "expected CBV2.1 suffix in {h}");
+        let hex_part = &h[prefix.len()..h.find('?').unwrap()];
+        assert_eq!(hex_part.len(), hex_len);
+
+        let from_pre = compute_hash_from_prehash_with_options(
+            &canonicalize_json_with_options(
+                &serde_json::to_value(&evt).unwrap(),
+                CbvVersion::Cbv2_1,
+            )
+            .unwrap(),
+            opts,
+        );
+        assert_eq!(h, from_pre);
+    }
+}
+
+#[test]
+fn test_ndjson_prehash_and_hash_stream() {
+    use epcis_hash::{CbvVersion, HashAlgorithm, HashOptions, NdjsonEventPrehashStream};
+    use std::io::BufReader;
+
+    let line1 = serde_json::json!({
+        "type": "ObjectEvent",
+        "eventTime": "2024-06-01T10:00:00Z",
+        "eventTimeZoneOffset": "Z",
+        "epcList": ["urn:epc:id:sgtin:4012345.098765.1"],
+        "action": "ADD"
+    });
+    let line2 = serde_json::json!({
+        "type": "ObjectEvent",
+        "eventTime": "2024-06-01T11:00:00Z",
+        "eventTimeZoneOffset": "Z",
+        "epcList": ["urn:epc:id:sgtin:4012345.098765.2"],
+        "action": "OBSERVE"
+    });
+    let payload = format!("{line1}\n\n{line2}\n");
+
+    let hashes: Vec<String> = NdjsonEventPrehashStream::new(BufReader::new(payload.as_bytes()))
+        .hash_events_with_options(HashOptions::new(
+            CbvVersion::Cbv2_0,
+            HashAlgorithm::Sha3_256,
+        ))
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(hashes.len(), 2);
+    assert!(hashes[0].starts_with("ni:///sha3-256;"));
+    assert_ne!(hashes[0], hashes[1]);
+}
+
+#[cfg(feature = "xml")]
+#[test]
+fn test_xml_stream_matches_canonicalize_xml_across_all_vectors() {
+    use epcis_hash::{
+        HashAlgorithm, XmlEventPrehashStream, canonicalize_xml, compute_hash_from_prehash,
+    };
+    use std::fs::{self, File};
+    use std::io::BufReader;
+
+    let dir_path = "../research-repos/epcis-python/tests/examples";
+    let mut xml_count = 0;
+
+    for entry in fs::read_dir(dir_path).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|s| s.to_str()) != Some("xml") {
+            continue;
+        }
+        let file_name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let xml = fs::read_to_string(&path).unwrap();
+        let batch_prehashes: Vec<String> = canonicalize_xml(&xml, true)
+            .unwrap_or_else(|e| panic!("canonicalize_xml failed on {file_name}: {e}"))
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_string)
+            .collect();
+
+        let stream_prehashes: Vec<String> =
+            XmlEventPrehashStream::new(BufReader::new(File::open(&path).unwrap()))
+                .map(|r| {
+                    r.unwrap_or_else(|e| panic!("XmlEventPrehashStream failed on {file_name}: {e}"))
+                })
+                .collect();
+
+        assert_eq!(
+            stream_prehashes, batch_prehashes,
+            "XmlEventPrehashStream diverged from canonicalize_xml on {file_name}"
+        );
+
+        let stream_hashes: Vec<String> =
+            XmlEventPrehashStream::new(BufReader::new(File::open(&path).unwrap()))
+                .hash_events(HashAlgorithm::Sha256)
+                .map(Result::unwrap)
+                .collect();
+        let batch_hashes: Vec<String> = batch_prehashes
+            .iter()
+            .map(|p| compute_hash_from_prehash(p))
+            .collect();
+        assert_eq!(
+            stream_hashes, batch_hashes,
+            "hash stream mismatch on {file_name}"
+        );
+
+        xml_count += 1;
+    }
+
+    assert!(xml_count >= 10, "expected >= 10 XML files, saw {xml_count}");
 }

@@ -2,15 +2,19 @@
 name = "epcis-cli"
 version = { workspace = true }
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Command line interface for EPCIS event hashing and identifier translation"
+readme = "README.md"
 
 [dependencies]
-epcis-models = { path = "../epcis-models", version = "0.2.0" }
-epcis-hash = { path = "../epcis-hash", version = "0.2.0" }
-epcis-translate = { path = "../epcis-translate", version = "0.2.0" }
-clap = { version = "4.6.1", features = ["derive"] }
-serde = { workspace = true }
+epcis-models = { workspace = true }
+epcis-hash = { workspace = true }
+epcis-translate = { workspace = true }
+clap = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
+
+[lints]
+workspace = true

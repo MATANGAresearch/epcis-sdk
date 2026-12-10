@@ -1,42 +1,182 @@
 #![doc = include_str!("../README.md")]
-#![deny(missing_docs)]
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-#![allow(clippy::module_name_repetitions)]
 #![cfg_attr(docsrs, feature(doc_auto_cfg))]
+#![forbid(unsafe_code)]
 
 use epcis_models::EPCISEvent;
+use epcis_translate::{
+    Cpi, Gdti, Giai, Ginc, Grai, Gsin, Gsrn, Gsrnp, Itip, Lgtin, Pgln, Sgcn, Sgln, Sgtin, Sscc,
+    Upui, calculate_check_digit_parts,
+};
+#[cfg(feature = "xml")]
 use quick_xml::Reader;
+#[cfg(feature = "xml")]
 use quick_xml::events::Event;
 use regex::Regex;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};
+use sha3::{Sha3_256, Sha3_384, Sha3_512};
+#[cfg(feature = "xml")]
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-
-pub mod error;
-pub use error::EpcisHashError;
-
+use std::fmt;
+use std::str::FromStr;
 use std::sync::LazyLock;
 
-static SGTIN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^urn:epc:id:sgtin:(\d+)\.(\d+)\.([^\n\r]+)$").expect("valid regex")
-});
-static SSCC_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^urn:epc:id:sscc:(\d+)\.(\d+)$").expect("valid regex"));
-static SGLN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^urn:epc:id:sgln:(\d+)\.(\d*)\.([^\n\r]+)$").expect("valid regex")
-});
-static GRAI_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^urn:epc:id:grai:(\d+)\.(\d*)\.([^\n\r]+)$").expect("valid regex")
-});
-static GIAI_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^urn:epc:id:giai:(\d+)\.([^\n\r]+)$").expect("valid regex"));
-static PGLN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^urn:epc:id:pgln:(\d+)\.(\d*)$").expect("valid regex"));
-static LGTIN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^urn:epc:class:lgtin:(\d+)\.(\d+)\.([^\n\r]+)$").expect("valid regex")
-});
+pub mod error;
+pub mod stream;
+pub use error::EpcisHashError;
+#[cfg(feature = "xml")]
+pub use stream::XmlEventPrehashStream;
+pub use stream::{EventHashStream, NdjsonEventPrehashStream};
+
+/// GS1 CBV hashing algorithm behavior version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CbvVersion {
+    /// CBV 1.2 (omits user extensions; `?ver=CBV1.2`).
+    Cbv1_2,
+    /// CBV 2.0 (appends sorted user extensions after standard fields; `?ver=CBV2.0`).
+    #[default]
+    Cbv2_0,
+    /// CBV 2.1 (inlines user extensions in canonical sort order; `?ver=CBV2.1`).
+    Cbv2_1,
+}
+
+impl CbvVersion {
+    /// Returns the `ver=` URI parameter tag (e.g. `"CBV2.0"`).
+    #[must_use]
+    pub const fn ver_tag(self) -> &'static str {
+        match self {
+            Self::Cbv1_2 => "CBV1.2",
+            Self::Cbv2_0 => "CBV2.0",
+            Self::Cbv2_1 => "CBV2.1",
+        }
+    }
+}
+
+impl fmt::Display for CbvVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.ver_tag())
+    }
+}
+
+impl FromStr for CbvVersion {
+    type Err = EpcisHashError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "1.2" | "CBV1.2" => Ok(Self::Cbv1_2),
+            "2.0" | "CBV2.0" => Ok(Self::Cbv2_0),
+            "2.1" | "CBV2.1" => Ok(Self::Cbv2_1),
+            other => Err(EpcisHashError::XmlParse(format!(
+                "unsupported CBV version '{other}' (expected 1.2, 2.0, or 2.1)"
+            ))),
+        }
+    }
+}
+
+/// Cryptographic hash algorithms supported by EPCIS 2.0 Event Hash Generator (`ni:///...`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum HashAlgorithm {
+    /// SHA-224 (`ni:///sha-224;...`)
+    Sha224,
+    /// SHA-256 (`ni:///sha-256;...`) — default EPCIS 2.0 algorithm
+    #[default]
+    Sha256,
+    /// SHA-384 (`ni:///sha-384;...`)
+    Sha384,
+    /// SHA-512 (`ni:///sha-512;...`)
+    Sha512,
+    /// SHA3-256 (`ni:///sha3-256;...`)
+    Sha3_256,
+    /// SHA3-384 (`ni:///sha3-384;...`)
+    Sha3_384,
+    /// SHA3-512 (`ni:///sha3-512;...`)
+    Sha3_512,
+}
+
+impl HashAlgorithm {
+    /// Returns the IANA Named Information (`ni:///`) hash algorithm token.
+    #[must_use]
+    pub const fn ni_name(self) -> &'static str {
+        match self {
+            Self::Sha224 => "sha-224",
+            Self::Sha256 => "sha-256",
+            Self::Sha384 => "sha-384",
+            Self::Sha512 => "sha-512",
+            Self::Sha3_256 => "sha3-256",
+            Self::Sha3_384 => "sha3-384",
+            Self::Sha3_512 => "sha3-512",
+        }
+    }
+
+    #[must_use]
+    fn digest_hex(self, input: &[u8]) -> String {
+        match self {
+            Self::Sha224 => encode_hex(&Sha224::digest(input)),
+            Self::Sha256 => encode_hex(&Sha256::digest(input)),
+            Self::Sha384 => encode_hex(&Sha384::digest(input)),
+            Self::Sha512 => encode_hex(&Sha512::digest(input)),
+            Self::Sha3_256 => encode_hex(&Sha3_256::digest(input)),
+            Self::Sha3_384 => encode_hex(&Sha3_384::digest(input)),
+            Self::Sha3_512 => encode_hex(&Sha3_512::digest(input)),
+        }
+    }
+}
+
+impl fmt::Display for HashAlgorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.ni_name())
+    }
+}
+
+impl FromStr for HashAlgorithm {
+    type Err = EpcisHashError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "sha-224" | "sha224" => Ok(Self::Sha224),
+            "sha-256" | "sha256" => Ok(Self::Sha256),
+            "sha-384" | "sha384" => Ok(Self::Sha384),
+            "sha-512" | "sha512" => Ok(Self::Sha512),
+            "sha3-256" | "sha3_256" => Ok(Self::Sha3_256),
+            "sha3-384" | "sha3_384" => Ok(Self::Sha3_384),
+            "sha3-512" | "sha3_512" => Ok(Self::Sha3_512),
+            other => Err(EpcisHashError::XmlParse(format!(
+                "unsupported hash algorithm '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Configuration options for canonical pre-hash generation and digest formatting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct HashOptions {
+    /// CBV canonicalization rules version.
+    pub cbv_version: CbvVersion,
+    /// Cryptographic digest algorithm.
+    pub algorithm: HashAlgorithm,
+}
+
+impl HashOptions {
+    /// Creates a new [`HashOptions`] configuration.
+    #[must_use]
+    pub const fn new(cbv_version: CbvVersion, algorithm: HashAlgorithm) -> Self {
+        Self {
+            cbv_version,
+            algorithm,
+        }
+    }
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut acc = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(acc, "{b:02x}");
+    }
+    acc
+}
+
 static IDPAT_SGTIN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^urn:epc:idpat:sgtin:(\d+)\.(\d+)\.\*$").expect("valid regex"));
 static IDPAT_GRAI_RE: LazyLock<Regex> =
@@ -53,31 +193,9 @@ static IDPAT_ITIP_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static IDPAT_UPUI_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^urn:epc:idpat:upui:(\d+)\.(\d*)\.\*$").expect("valid regex"));
-static GSRN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^urn:epc:id:gsrn:(\d+)\.(\d*)$").expect("valid regex"));
-static GSRNP_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^urn:epc:id:gsrnp:(\d+)\.(\d*)$").expect("valid regex"));
-static GDTI_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^urn:epc:id:gdti:(\d+)\.(\d*)\.([^\n\r]+)$").expect("valid regex")
-});
-static CPI_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^urn:epc:id:cpi:(\d+)\.([^\n\r]+)\.(\d+)$").expect("valid regex")
-});
-static SGCN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^urn:epc:id:sgcn:(\d+)\.(\d*)\.(\d+)$").expect("valid regex"));
-static GINC_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^urn:epc:id:ginc:(\d+)\.([^\n\r]+)$").expect("valid regex"));
-static GSIN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^urn:epc:id:gsin:(\d+)\.(\d*)$").expect("valid regex"));
-static ITIP_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^urn:epc:id:itip:(\d+)\.(\d+)\.(\d+)\.(\d+)\.([^\n\r]+)$").expect("valid regex")
-});
-static UPUI_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^urn:epc:id:upui:(\d+)\.(\d+)\.([^\n\r]+)$").expect("valid regex")
-});
 
 /// Node representing an EPCIS event element.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextNode {
     /// Element name.
     pub name: Option<String>,
@@ -88,18 +206,7 @@ pub struct ContextNode {
 }
 
 fn calculate_check_digit(digits: &str) -> u32 {
-    let mut sum = 0;
-    for (i, char) in digits.chars().rev().enumerate() {
-        if let Some(digit) = char.to_digit(10) {
-            if i % 2 == 0 {
-                sum += digit * 3;
-            } else {
-                sum += digit;
-            }
-        }
-    }
-    let remainder = sum % 10;
-    if remainder == 0 { 0 } else { 10 - remainder }
+    calculate_check_digit_parts(&[digits])
 }
 
 fn percent_encode(input: &str) -> String {
@@ -197,218 +304,205 @@ fn normalize_dl_url(uri: &str) -> Option<String> {
     Some(clean_uri)
 }
 
-/// Normalizes an EPC URN or Digital Link URL.
-// One arm per GS1 key scheme; splitting would obscure the dispatch table.
-// The regex-capture unwraps cannot fail: every group is non-optional in its
-// pattern, so a successful match guarantees their presence.
-#[allow(clippy::too_many_lines, clippy::missing_panics_doc)]
-#[must_use]
-pub fn normalise_uri(uri: &str) -> String {
-    if let Some(caps) = SGTIN_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let r = caps.get(2).unwrap().as_str();
-        let serial = caps.get(3).unwrap().as_str();
-        let raw_gtin = format!("{}{}{}", &r[0..1], cp, &r[1..]);
-        let cd = calculate_check_digit(&raw_gtin);
-        format!(
-            "https://id.gs1.org/01/{}{}/21/{}",
-            raw_gtin,
-            cd,
-            percent_encode(serial)
-        )
-    } else if let Some(caps) = SSCC_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let ref_part = caps.get(2).unwrap().as_str();
-        let ext = &ref_part[0..1];
-        let serial_ref = &ref_part[1..];
-        let raw_sscc = format!("{ext}{cp}{serial_ref}");
-        let cd = calculate_check_digit(&raw_sscc);
-        format!("https://id.gs1.org/00/{raw_sscc}{cd}")
-    } else if let Some(caps) = SGLN_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let loc = caps.get(2).unwrap().as_str();
-        let ext = caps.get(3).unwrap().as_str();
-        let raw_gln = format!("{cp}{loc}");
+fn fmt_gtin_ai_dl(
+    indicator: &str,
+    cp: &str,
+    item_ref: &str,
+    qual_ai: &str,
+    qual_val: &str,
+) -> String {
+    let raw_gtin = format!("{indicator}{cp}{item_ref}");
+    let cd = calculate_check_digit(&raw_gtin);
+    format!(
+        "https://id.gs1.org/01/{raw_gtin}{cd}/{qual_ai}/{}",
+        percent_encode(qual_val)
+    )
+}
+
+// Flat 16-scheme EPC URN normalization dispatch table.
+#[allow(clippy::too_many_lines)]
+fn normalize_id_urn(uri: &str) -> Option<String> {
+    if let Ok(k) = Sgtin::from_urn(uri) {
+        return Some(fmt_gtin_ai_dl(
+            k.indicator,
+            k.company_prefix,
+            k.item_ref,
+            "21",
+            k.serial_number,
+        ));
+    }
+    if let Ok(k) = Sscc::from_urn(uri) {
+        return Some(k.to_digital_link("https://id.gs1.org"));
+    }
+    if let Ok(k) = Sgln::from_urn(uri) {
+        let raw_gln = format!("{}{}", k.company_prefix, k.location_reference);
         let cd = calculate_check_digit(&raw_gln);
-        if ext == "0" {
+        return Some(if k.extension == "0" {
             format!("https://id.gs1.org/414/{raw_gln}{cd}")
         } else {
             format!(
-                "https://id.gs1.org/414/{}{}/254/{}",
-                raw_gln,
-                cd,
-                percent_encode(ext)
+                "https://id.gs1.org/414/{raw_gln}{cd}/254/{}",
+                percent_encode(k.extension)
             )
-        }
-    } else if let Some(caps) = GRAI_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let asset = caps.get(2).unwrap().as_str();
-        let serial = caps.get(3).unwrap().as_str();
-        let raw_grai = format!("0{cp}{asset}");
-        let cd = calculate_check_digit(&raw_grai);
-        format!(
-            "https://id.gs1.org/8003/{}{}{}",
-            raw_grai,
-            cd,
-            percent_encode(serial)
-        )
-    } else if let Some(caps) = GIAI_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let asset = caps.get(2).unwrap().as_str();
-        format!("https://id.gs1.org/8004/{}{}", cp, percent_encode(asset))
-    } else if let Some(caps) = PGLN_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let party = caps.get(2).unwrap().as_str();
-        let raw_gln = format!("{cp}{party}");
-        let cd = calculate_check_digit(&raw_gln);
-        format!("https://id.gs1.org/417/{raw_gln}{cd}")
-    } else if let Some(caps) = LGTIN_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let r = caps.get(2).unwrap().as_str();
-        let lot = caps.get(3).unwrap().as_str();
-        let raw_gtin = format!("{}{}{}", &r[0..1], cp, &r[1..]);
-        let cd = calculate_check_digit(&raw_gtin);
-        format!(
-            "https://id.gs1.org/01/{}{}/10/{}",
-            raw_gtin,
-            cd,
-            percent_encode(lot)
-        )
-    } else if let Some(caps) = IDPAT_SGTIN_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let r = caps.get(2).unwrap().as_str();
-        let raw_gtin = format!("{}{}{}", &r[0..1], cp, &r[1..]);
-        let cd = calculate_check_digit(&raw_gtin);
-        format!("https://id.gs1.org/01/{raw_gtin}{cd}")
-    } else if let Some(caps) = GSRN_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let service = caps.get(2).unwrap().as_str();
-        let raw_gln = format!("{cp}{service}");
-        let cd = calculate_check_digit(&raw_gln);
-        format!("https://id.gs1.org/8018/{raw_gln}{cd}")
-    } else if let Some(caps) = GSRNP_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let service = caps.get(2).unwrap().as_str();
-        let raw_gln = format!("{cp}{service}");
-        let cd = calculate_check_digit(&raw_gln);
-        format!("https://id.gs1.org/8017/{raw_gln}{cd}")
-    } else if let Some(caps) = GDTI_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let doc = caps.get(2).unwrap().as_str();
-        let serial = caps.get(3).unwrap().as_str();
-        let raw_gln = format!("{cp}{doc}");
-        let cd = calculate_check_digit(&raw_gln);
-        format!(
-            "https://id.gs1.org/253/{}{}{}",
-            raw_gln,
-            cd,
-            percent_encode(serial)
-        )
-    } else if let Some(caps) = CPI_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let cpid = caps.get(2).unwrap().as_str();
-        let serial = caps.get(3).unwrap().as_str();
-        format!(
-            "https://id.gs1.org/8010/{}/8011/{}",
-            percent_encode(&format!("{cp}{cpid}")),
-            serial
-        )
-    } else if let Some(caps) = SGCN_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let coupon = caps.get(2).unwrap().as_str();
-        let serial = caps.get(3).unwrap().as_str();
-        let raw_gln = format!("{cp}{coupon}");
-        let cd = calculate_check_digit(&raw_gln);
-        format!("https://id.gs1.org/255/{raw_gln}{cd}{serial}")
-    } else if let Some(caps) = IDPAT_GRAI_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let asset = caps.get(2).unwrap().as_str();
-        let raw_grai = format!("0{cp}{asset}");
-        let cd = calculate_check_digit(&raw_grai);
-        format!("https://id.gs1.org/8003/{raw_grai}{cd}")
-    } else if let Some(caps) = IDPAT_GDTI_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let doc = caps.get(2).unwrap().as_str();
-        let raw_gdti = format!("{cp}{doc}");
-        let cd = calculate_check_digit(&raw_gdti);
-        format!("https://id.gs1.org/253/{raw_gdti}{cd}")
-    } else if let Some(caps) = IDPAT_SGCN_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let coupon = caps.get(2).unwrap().as_str();
-        let raw_sgcn = format!("{cp}{coupon}");
-        let cd = calculate_check_digit(&raw_sgcn);
-        format!("https://id.gs1.org/255/{raw_sgcn}{cd}")
-    } else if let Some(caps) = IDPAT_CPI_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let cpid = caps.get(2).unwrap().as_str();
-        format!(
-            "https://id.gs1.org/8010/{}",
-            percent_encode(&format!("{cp}{cpid}"))
-        )
-    } else if let Some(caps) = IDPAT_ITIP_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let item = caps.get(2).unwrap().as_str();
-        let piece = caps.get(3).unwrap().as_str();
-        let total = caps.get(4).unwrap().as_str();
-        let raw_gtin = format!("{}{}{}", &item[0..1], cp, &item[1..]);
-        let cd = calculate_check_digit(&raw_gtin);
-        format!("https://id.gs1.org/8006/{raw_gtin}{cd}{piece}{total}")
-    } else if let Some(caps) = IDPAT_UPUI_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let item = caps.get(2).unwrap().as_str();
-        let raw_gtin = format!("{}{}{}", &item[0..1], cp, &item[1..]);
-        let cd = calculate_check_digit(&raw_gtin);
-        format!("https://id.gs1.org/01/{raw_gtin}{cd}")
-    } else if let Some(caps) = GINC_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let consignment = caps.get(2).unwrap().as_str();
-        format!(
-            "https://id.gs1.org/401/{}{}",
-            cp,
-            percent_encode(consignment)
-        )
-    } else if let Some(caps) = GSIN_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let shipper = caps.get(2).unwrap().as_str();
-        let raw_gln = format!("{cp}{shipper}");
-        let cd = calculate_check_digit(&raw_gln);
-        format!("https://id.gs1.org/402/{raw_gln}{cd}")
-    } else if let Some(caps) = ITIP_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let item = caps.get(2).unwrap().as_str();
-        let piece = caps.get(3).unwrap().as_str();
-        let total = caps.get(4).unwrap().as_str();
-        let serial = caps.get(5).unwrap().as_str();
-        let raw_gtin = format!("{}{}{}", &item[0..1], cp, &item[1..]);
-        let cd = calculate_check_digit(&raw_gtin);
-        format!(
-            "https://id.gs1.org/8006/{}{}{}{}/21/{}",
-            raw_gtin,
-            cd,
-            piece,
-            total,
-            percent_encode(serial)
-        )
-    } else if let Some(caps) = UPUI_RE.captures(uri) {
-        let cp = caps.get(1).unwrap().as_str();
-        let item = caps.get(2).unwrap().as_str();
-        let serial = caps.get(3).unwrap().as_str();
-        let raw_gtin = format!("{}{}{}", &item[0..1], cp, &item[1..]);
-        let cd = calculate_check_digit(&raw_gtin);
-        format!(
-            "https://id.gs1.org/01/{}{}/235/{}",
-            raw_gtin,
-            cd,
-            percent_encode(serial)
-        )
-    } else if let Some(dl) = normalize_dl_url(uri) {
-        dl
-    } else {
-        uri.to_string()
+        });
     }
+    if let Ok(k) = Grai::from_urn(uri) {
+        let raw_grai = format!("0{}{}", k.company_prefix, k.asset_type);
+        let cd = calculate_check_digit(&raw_grai);
+        return Some(format!(
+            "https://id.gs1.org/8003/{raw_grai}{cd}{}",
+            percent_encode(k.serial_number)
+        ));
+    }
+    if let Ok(k) = Giai::from_urn(uri) {
+        return Some(format!(
+            "https://id.gs1.org/8004/{}{}",
+            k.company_prefix,
+            percent_encode(k.individual_asset_reference)
+        ));
+    }
+    if let Ok(k) = Pgln::from_urn(uri) {
+        return Some(k.to_digital_link("https://id.gs1.org"));
+    }
+    if let Ok(k) = Lgtin::from_urn(uri) {
+        return Some(fmt_gtin_ai_dl(
+            k.indicator,
+            k.company_prefix,
+            k.item_ref,
+            "10",
+            k.lot,
+        ));
+    }
+    if let Ok(k) = Gsrn::from_urn(uri) {
+        return Some(k.to_digital_link("https://id.gs1.org"));
+    }
+    if let Ok(k) = Gsrnp::from_urn(uri) {
+        return Some(k.to_digital_link("https://id.gs1.org"));
+    }
+    if let Ok(k) = Gdti::from_urn(uri) {
+        let raw_gdti = format!("{}{}", k.company_prefix, k.doc_type);
+        let cd = calculate_check_digit(&raw_gdti);
+        return Some(format!(
+            "https://id.gs1.org/253/{raw_gdti}{cd}{}",
+            percent_encode(k.serial_number)
+        ));
+    }
+    if let Ok(k) = Cpi::from_urn(uri) {
+        return Some(format!(
+            "https://id.gs1.org/8010/{}/8011/{}",
+            percent_encode(&format!("{}{}", k.company_prefix, k.part_ref)),
+            k.serial_number
+        ));
+    }
+    if let Ok(k) = Sgcn::from_urn(uri) {
+        return Some(k.to_digital_link("https://id.gs1.org"));
+    }
+    if let Ok(k) = Ginc::from_urn(uri) {
+        return Some(format!(
+            "https://id.gs1.org/401/{}{}",
+            k.company_prefix,
+            percent_encode(k.consignment_ref)
+        ));
+    }
+    if let Ok(k) = Gsin::from_urn(uri) {
+        return Some(k.to_digital_link("https://id.gs1.org"));
+    }
+    if let Ok(k) = Itip::from_urn(uri) {
+        let raw_gtin = format!("{}{}{}", k.indicator, k.company_prefix, k.item_ref);
+        let cd = calculate_check_digit(&raw_gtin);
+        return Some(format!(
+            "https://id.gs1.org/8006/{raw_gtin}{cd}{}{}/21/{}",
+            k.piece,
+            k.total,
+            percent_encode(k.serial_number)
+        ));
+    }
+    if let Ok(k) = Upui::from_urn(uri) {
+        return Some(fmt_gtin_ai_dl(
+            k.indicator,
+            k.company_prefix,
+            k.item_ref,
+            "235",
+            k.serial_number,
+        ));
+    }
+    None
 }
 
-fn strip_epcis_namespace(name: &str) -> &str {
+fn normalize_idpat_urn(uri: &str) -> Option<String> {
+    if let Some(caps) = IDPAT_SGTIN_RE.captures(uri) {
+        let cp = caps.get(1)?.as_str();
+        let r = caps.get(2)?.as_str();
+        let raw_gtin = format!("{}{}{}", &r[0..1], cp, &r[1..]);
+        let cd = calculate_check_digit(&raw_gtin);
+        return Some(format!("https://id.gs1.org/01/{raw_gtin}{cd}"));
+    }
+    if let Some(caps) = IDPAT_GRAI_RE.captures(uri) {
+        let cp = caps.get(1)?.as_str();
+        let asset = caps.get(2)?.as_str();
+        let raw_grai = format!("0{cp}{asset}");
+        let cd = calculate_check_digit(&raw_grai);
+        return Some(format!("https://id.gs1.org/8003/{raw_grai}{cd}"));
+    }
+    if let Some(caps) = IDPAT_GDTI_RE.captures(uri) {
+        let cp = caps.get(1)?.as_str();
+        let doc = caps.get(2)?.as_str();
+        let raw_gdti = format!("{cp}{doc}");
+        let cd = calculate_check_digit(&raw_gdti);
+        return Some(format!("https://id.gs1.org/253/{raw_gdti}{cd}"));
+    }
+    if let Some(caps) = IDPAT_SGCN_RE.captures(uri) {
+        let cp = caps.get(1)?.as_str();
+        let coupon = caps.get(2)?.as_str();
+        let raw_sgcn = format!("{cp}{coupon}");
+        let cd = calculate_check_digit(&raw_sgcn);
+        return Some(format!("https://id.gs1.org/255/{raw_sgcn}{cd}"));
+    }
+    if let Some(caps) = IDPAT_CPI_RE.captures(uri) {
+        let cp = caps.get(1)?.as_str();
+        let cpid = caps.get(2)?.as_str();
+        return Some(format!(
+            "https://id.gs1.org/8010/{}",
+            percent_encode(&format!("{cp}{cpid}"))
+        ));
+    }
+    if let Some(caps) = IDPAT_ITIP_RE.captures(uri) {
+        let cp = caps.get(1)?.as_str();
+        let item = caps.get(2)?.as_str();
+        let piece = caps.get(3)?.as_str();
+        let total = caps.get(4)?.as_str();
+        let raw_gtin = format!("{}{}{}", &item[0..1], cp, &item[1..]);
+        let cd = calculate_check_digit(&raw_gtin);
+        return Some(format!(
+            "https://id.gs1.org/8006/{raw_gtin}{cd}{piece}{total}"
+        ));
+    }
+    if let Some(caps) = IDPAT_UPUI_RE.captures(uri) {
+        let cp = caps.get(1)?.as_str();
+        let item = caps.get(2)?.as_str();
+        let raw_gtin = format!("{}{}{}", &item[0..1], cp, &item[1..]);
+        let cd = calculate_check_digit(&raw_gtin);
+        return Some(format!("https://id.gs1.org/01/{raw_gtin}{cd}"));
+    }
+    None
+}
+
+/// Normalizes an EPC URN or Digital Link URL.
+#[must_use]
+pub fn normalise_uri(uri: &str) -> String {
+    if uri.starts_with("urn:epc:id:") || uri.starts_with("urn:epc:class:") {
+        if let Some(out) = normalize_id_urn(uri) {
+            return out;
+        }
+    } else if uri.starts_with("urn:epc:idpat:")
+        && let Some(out) = normalize_idpat_urn(uri)
+    {
+        return out;
+    }
+    normalize_dl_url(uri).unwrap_or_else(|| uri.to_string())
+}
+
+pub(crate) fn strip_epcis_namespace(name: &str) -> &str {
     name.strip_prefix("{urn:epcglobal:epcis:xsd:1}")
         .or_else(|| name.strip_prefix("{urn:epcglobal:epcis:xsd:2}"))
         .or_else(|| name.strip_prefix("{https://ref.gs1.org/epcis/}"))
@@ -431,6 +525,7 @@ fn try_format_web_vocabulary(text: &str) -> String {
     .replace("urn:epcglobal:cbv:btt:", "https://ref.gs1.org/cbv/BTT-")
     .replace("urn:epcglobal:cbv:sdt:", "https://ref.gs1.org/cbv/SDT-")
     .replace("urn:epcglobal:cbv:er:", "https://ref.gs1.org/cbv/ER-")
+    .replace("urn:epcglobal:cbv:comp:", "https://ref.gs1.org/cbv/Comp-")
 }
 
 fn normalize_cbv_value(parent_name: Option<&str>, field_name: Option<&str>, value: &str) -> String {
@@ -791,10 +886,7 @@ fn format_leaf_standard(parent_name: Option<&str>, name: &str, value: &str) -> S
 }
 
 impl ContextNode {
-    /// Generates a pre-hash string for standard EPCIS fields in this node.
-    // Standard fields, biz-list residuals, and user extensions must be emitted
-    // in one pass to preserve spec ordering; splitting would obscure that.
-    #[allow(clippy::too_many_lines)]
+    /// Generates a pre-hash string for standard EPCIS fields in this node under CBV 1.2 or 2.0.
     #[must_use]
     pub fn to_prehash_string(
         &self,
@@ -802,7 +894,28 @@ impl ContextNode {
         is_cbv_2_0: bool,
         namespaces: &BTreeMap<String, String>,
     ) -> String {
+        let cbv_version = if is_cbv_2_0 {
+            CbvVersion::Cbv2_0
+        } else {
+            CbvVersion::Cbv1_2
+        };
+        self.to_prehash_string_with_version(parent_name, cbv_version, namespaces)
+    }
+
+    /// Generates a pre-hash string for standard EPCIS fields according to [`CbvVersion`].
+    // Standard fields, biz-list residuals, and user extensions must be emitted
+    // in one pass to preserve spec ordering; splitting would obscure that.
+    #[allow(clippy::too_many_lines)]
+    #[must_use]
+    pub fn to_prehash_string_with_version(
+        &self,
+        parent_name: Option<&str>,
+        cbv_version: CbvVersion,
+        namespaces: &BTreeMap<String, String>,
+    ) -> String {
         let mut sb = String::new();
+        let is_cbv_2_0_or_later = cbv_version != CbvVersion::Cbv1_2;
+        let inline_extensions = cbv_version == CbvVersion::Cbv2_1;
 
         if self.children.is_empty()
             && let (Some(name), Some(value)) = (self.name.as_deref(), self.value.as_deref())
@@ -818,8 +931,8 @@ impl ContextNode {
         let is_biz_list_container = name_stripped == "bizTransactionList"
             || name_stripped == "sourceList"
             || name_stripped == "destinationList";
-        let should_emit =
-            self.name.is_some() && should_emit_parent_name(name_str, &self.children, is_cbv_2_0);
+        let should_emit = self.name.is_some()
+            && should_emit_parent_name(name_str, &self.children, is_cbv_2_0_or_later);
 
         if should_emit {
             // Emit without the EPCIS XML namespace so default-xmlns documents
@@ -839,7 +952,13 @@ impl ContextNode {
             let mut list_children: Vec<String> = self
                 .children
                 .iter()
-                .map(|child| child.to_prehash_string(self.name.as_deref(), is_cbv_2_0, namespaces))
+                .map(|child| {
+                    child.to_prehash_string_with_version(
+                        self.name.as_deref(),
+                        cbv_version,
+                        namespaces,
+                    )
+                })
                 .collect();
             list_children.sort();
             for s in list_children {
@@ -869,13 +988,23 @@ impl ContextNode {
                         || cn_stripped == "destinationList")
             };
 
+            let next_parent = if self.name.is_none() {
+                parent_name
+            } else {
+                self.name.as_deref()
+            };
+
             if !is_ext && !is_biz_list {
-                let next_parent = if self.name.is_none() {
-                    parent_name
-                } else {
-                    self.name.as_deref()
-                };
-                sb.push_str(&child.to_prehash_string(next_parent, is_cbv_2_0, namespaces));
+                sb.push_str(&child.to_prehash_string_with_version(
+                    next_parent,
+                    cbv_version,
+                    namespaces,
+                ));
+            } else if inline_extensions && is_ext && !is_biz_list {
+                let formatted = child.user_extensions_prehash_builder(next_parent, namespaces);
+                if !formatted.is_empty() {
+                    sb.push_str(&formatted);
+                }
             }
         }
 
@@ -894,7 +1023,7 @@ impl ContextNode {
                         false
                     }
                 })
-                .map(|child| child.to_prehash_string(None, is_cbv_2_0, namespaces))
+                .map(|child| child.to_prehash_string_with_version(None, cbv_version, namespaces))
                 .collect();
             biz_list_values.sort();
             for s in biz_list_values {
@@ -902,7 +1031,7 @@ impl ContextNode {
             }
         }
 
-        if is_cbv_2_0 {
+        if cbv_version == CbvVersion::Cbv2_0 {
             let mut ext_values = vec![];
             for child in &self.children {
                 let child_name = child.name.as_deref().unwrap_or("");
@@ -1374,7 +1503,10 @@ pub fn json_to_context_node(
     }
 }
 
-fn extract_namespaces_from_json(context_val: &Value, namespaces: &mut BTreeMap<String, String>) {
+pub(crate) fn extract_namespaces_from_json(
+    context_val: &Value,
+    namespaces: &mut BTreeMap<String, String>,
+) {
     match context_val {
         Value::Object(obj) => {
             for (k, v) in obj {
@@ -1392,13 +1524,123 @@ fn extract_namespaces_from_json(context_val: &Value, namespaces: &mut BTreeMap<S
     }
 }
 
+pub(crate) fn seed_default_namespaces() -> BTreeMap<String, String> {
+    let mut namespaces = BTreeMap::new();
+    namespaces.insert("gs1".to_string(), "https://gs1.org/voc/".to_string());
+    namespaces.insert("cbv".to_string(), "https://ref.gs1.org/cbv/".to_string());
+    namespaces.insert("cbvmda".to_string(), "urn:epcglobal:cbv:mda".to_string());
+    namespaces
+}
+
+#[cfg(feature = "xml")]
+pub(crate) fn is_epcis_event_name(stripped: &str) -> bool {
+    matches!(
+        stripped,
+        "ObjectEvent"
+            | "AggregationEvent"
+            | "TransformationEvent"
+            | "AssociationEvent"
+            | "TransactionEvent"
+    )
+}
+
+#[cfg(feature = "xml")]
+pub(crate) fn xml_resolve_name(raw_name: &str, ns_map: &BTreeMap<String, String>) -> String {
+    if let Some((prefix, local)) = raw_name.split_once(':') {
+        if let Some(ns_uri) = ns_map.get(prefix) {
+            format!("{{{ns_uri}}}{local}")
+        } else {
+            raw_name.to_owned()
+        }
+    } else if let Some(ns_uri) = ns_map.get("") {
+        format!("{{{ns_uri}}}{raw_name}")
+    } else {
+        raw_name.to_owned()
+    }
+}
+
+#[cfg(feature = "xml")]
+pub(crate) fn xml_collect_namespaces(
+    parent: Option<&BTreeMap<String, String>>,
+    attrs: &[(String, String)],
+    global_ns: &mut BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut current_ns = parent.cloned().unwrap_or_default();
+    for (key, val) in attrs {
+        if let Some(prefix) = key.strip_prefix("xmlns:") {
+            current_ns.insert(prefix.to_string(), val.clone());
+            global_ns.insert(prefix.to_string(), val.clone());
+        } else if key == "xmlns" {
+            current_ns.insert(String::new(), val.clone());
+        }
+    }
+    current_ns
+}
+
+#[cfg(feature = "xml")]
+pub(crate) fn xml_build_element_node(
+    resolved_name: String,
+    attrs: &[(String, String)],
+    current_ns: &BTreeMap<String, String>,
+) -> ContextNode {
+    let mut node = ContextNode {
+        name: Some(resolved_name),
+        value: None,
+        children: vec![],
+    };
+    for (key, val) in attrs {
+        if !key.starts_with("xmlns") && !key.starts_with("xsi:") && !key.starts_with("xsd:") {
+            let resolved_key = if let Some((prefix, local)) = key.split_once(':') {
+                if let Some(ns_uri) = current_ns.get(prefix) {
+                    format!("{{{ns_uri}}}{local}")
+                } else {
+                    key.clone()
+                }
+            } else {
+                key.clone()
+            };
+            node.children.push(ContextNode {
+                name: Some(resolved_key),
+                value: Some(val.clone()),
+                children: vec![],
+            });
+        }
+    }
+    node
+}
+
+#[cfg(feature = "xml")]
+pub(crate) fn xml_attach_child_node(parent: &mut ContextNode, mut finished_node: ContextNode) {
+    let tag_name = strip_epcis_namespace(finished_node.name.as_deref().unwrap_or(""));
+    if tag_name == "bizTransaction" || tag_name == "source" || tag_name == "destination" {
+        let type_idx = finished_node
+            .children
+            .iter()
+            .position(|c| strip_epcis_namespace(c.name.as_deref().unwrap_or("")) == "type");
+        if let Some(idx) = type_idx {
+            let type_node = finished_node.children.remove(idx);
+            let value_node = ContextNode {
+                name: finished_node.name.clone(),
+                value: finished_node.value.clone(),
+                children: vec![],
+            };
+            parent.children.push(ContextNode {
+                name: None,
+                value: None,
+                children: vec![type_node, value_node],
+            });
+            return;
+        }
+    }
+    parent.children.push(finished_node);
+}
+
 /// Parses an XML document into a `ContextNode` tree.
 ///
 /// # Errors
 ///
 /// Returns `EpcisHashError` if XML parsing fails.
-// Start/Empty/Text/End event handling shares state through the local stack;
-// extracting helpers would only add plumbing.
+#[cfg(feature = "xml")]
 #[allow(clippy::too_many_lines)]
 pub fn xml_to_context_node(
     xml_str: &str,
@@ -1421,148 +1663,35 @@ pub fn xml_to_context_node(
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
-                let mut current_ns = ns_stack.last().cloned().unwrap_or_default();
-                for attr in e.attributes().flatten() {
-                    let key = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
-                    let val = String::from_utf8_lossy(&attr.value).into_owned();
-                    if let Some(prefix) = key.strip_prefix("xmlns:") {
-                        current_ns.insert(prefix.to_string(), val.clone());
-                        namespaces.insert(prefix.to_string(), val);
-                    } else if key == "xmlns" {
-                        current_ns.insert(String::new(), val);
-                    }
-                }
-                ns_stack.push(current_ns.clone());
-
-                let raw_name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
-                let resolved_name = if raw_name.contains(':') {
-                    let parts: Vec<&str> = raw_name.splitn(2, ':').collect();
-                    let prefix = parts[0];
-                    let local = parts[1];
-                    if let Some(ns_uri) = current_ns.get(prefix) {
-                        format!("{{{ns_uri}}}{local}")
-                    } else {
-                        raw_name.clone()
-                    }
-                } else if let Some(ns_uri) = current_ns.get("") {
-                    format!("{{{ns_uri}}}{raw_name}")
-                } else {
-                    raw_name.clone()
-                };
-
-                let mut attrs = vec![];
-                for attr in e.attributes().flatten() {
-                    let key = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
-                    let val = String::from_utf8_lossy(&attr.value).into_owned();
-                    if !key.starts_with("xmlns")
-                        && !key.starts_with("xsi:")
-                        && !key.starts_with("xsd:")
-                    {
-                        let resolved_key = if key.contains(':') {
-                            let parts: Vec<&str> = key.splitn(2, ':').collect();
-                            let prefix = parts[0];
-                            let local = parts[1];
-                            if let Some(ns_uri) = current_ns.get(prefix) {
-                                format!("{{{ns_uri}}}{local}")
-                            } else {
-                                key.clone()
-                            }
-                        } else {
-                            key.clone()
-                        };
-                        attrs.push((resolved_key, val));
-                    }
-                }
-
-                let mut node = ContextNode {
-                    name: Some(resolved_name),
-                    value: None,
-                    children: vec![],
-                };
-
-                for (attr_k, attr_v) in attrs {
-                    node.children.push(ContextNode {
-                        name: Some(attr_k),
-                        value: Some(attr_v),
-                        children: vec![],
-                    });
-                }
-
+                let attrs: Vec<(String, String)> = e
+                    .attributes()
+                    .flatten()
+                    .map(|a| (a.key.as_ref().to_owned(), a.value.as_ref().to_owned()))
+                    .collect();
+                let current_ns = xml_collect_namespaces(ns_stack.last(), &attrs, namespaces);
+                let resolved_name = xml_resolve_name(e.name().as_ref(), &current_ns);
+                let node = xml_build_element_node(resolved_name, &attrs, &current_ns);
+                ns_stack.push(current_ns);
                 stack.push(node);
             }
             Ok(Event::Empty(ref e)) => {
-                let mut current_ns = ns_stack.last().cloned().unwrap_or_default();
-                for attr in e.attributes().flatten() {
-                    let key = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
-                    let val = String::from_utf8_lossy(&attr.value).into_owned();
-                    if let Some(prefix) = key.strip_prefix("xmlns:") {
-                        current_ns.insert(prefix.to_string(), val.clone());
-                        namespaces.insert(prefix.to_string(), val);
-                    } else if key == "xmlns" {
-                        current_ns.insert(String::new(), val);
-                    }
-                }
-
-                let raw_name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
-                let resolved_name = if raw_name.contains(':') {
-                    let parts: Vec<&str> = raw_name.splitn(2, ':').collect();
-                    let prefix = parts[0];
-                    let local = parts[1];
-                    if let Some(ns_uri) = current_ns.get(prefix) {
-                        format!("{{{ns_uri}}}{local}")
-                    } else {
-                        raw_name.clone()
-                    }
-                } else if let Some(ns_uri) = current_ns.get("") {
-                    format!("{{{ns_uri}}}{raw_name}")
-                } else {
-                    raw_name.clone()
-                };
-
-                let mut node = ContextNode {
-                    name: Some(resolved_name),
-                    value: None,
-                    children: vec![],
-                };
-
-                for attr in e.attributes().flatten() {
-                    let key = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
-                    let val = String::from_utf8_lossy(&attr.value).into_owned();
-                    if !key.starts_with("xmlns")
-                        && !key.starts_with("xsi:")
-                        && !key.starts_with("xsd:")
-                    {
-                        let resolved_key = if key.contains(':') {
-                            let parts: Vec<&str> = key.splitn(2, ':').collect();
-                            let prefix = parts[0];
-                            let local = parts[1];
-                            if let Some(ns_uri) = current_ns.get(prefix) {
-                                format!("{{{ns_uri}}}{local}")
-                            } else {
-                                key.clone()
-                            }
-                        } else {
-                            key.clone()
-                        };
-                        node.children.push(ContextNode {
-                            name: Some(resolved_key),
-                            value: Some(val),
-                            children: vec![],
-                        });
-                    }
-                }
-
+                let attrs: Vec<(String, String)> = e
+                    .attributes()
+                    .flatten()
+                    .map(|a| (a.key.as_ref().to_owned(), a.value.as_ref().to_owned()))
+                    .collect();
+                let current_ns = xml_collect_namespaces(ns_stack.last(), &attrs, namespaces);
+                let resolved_name = xml_resolve_name(e.name().as_ref(), &current_ns);
+                let node = xml_build_element_node(resolved_name, &attrs, &current_ns);
                 if let Some(parent) = stack.last_mut() {
-                    parent.children.push(node);
+                    xml_attach_child_node(parent, node);
                 } else if root_node.is_none() {
                     root_node = Some(node);
                 }
             }
             Ok(Event::Text(ref e)) => {
-                if let Some(node) = stack.last_mut()
-                    && let Ok(decoded) = e.decode()
-                {
-                    let decoded_str = decoded.as_ref();
+                if let Some(node) = stack.last_mut() {
+                    let decoded_str = e.as_ref();
                     let unescaped = quick_xml::escape::unescape(decoded_str)
                         .unwrap_or(Cow::Borrowed(decoded_str));
                     let text = unescaped.trim().to_string();
@@ -1573,36 +1702,9 @@ pub fn xml_to_context_node(
             }
             Ok(Event::End(ref _e)) => {
                 ns_stack.pop();
-                if let Some(mut finished_node) = stack.pop() {
+                if let Some(finished_node) = stack.pop() {
                     if let Some(parent) = stack.last_mut() {
-                        let tag_name =
-                            strip_epcis_namespace(finished_node.name.as_deref().unwrap_or(""));
-                        if tag_name == "bizTransaction"
-                            || tag_name == "source"
-                            || tag_name == "destination"
-                        {
-                            let type_idx = finished_node.children.iter().position(|c| {
-                                strip_epcis_namespace(c.name.as_deref().unwrap_or("")) == "type"
-                            });
-                            if let Some(idx) = type_idx {
-                                let type_node = finished_node.children.remove(idx);
-                                let value_node = ContextNode {
-                                    name: finished_node.name.clone(),
-                                    value: finished_node.value.clone(),
-                                    children: vec![],
-                                };
-                                let unnamed_node = ContextNode {
-                                    name: None,
-                                    value: None,
-                                    children: vec![type_node, value_node],
-                                };
-                                parent.children.push(unnamed_node);
-                            } else {
-                                parent.children.push(finished_node);
-                            }
-                        } else {
-                            parent.children.push(finished_node);
-                        }
+                        xml_attach_child_node(parent, finished_node);
                     } else {
                         root_node = Some(finished_node);
                     }
@@ -1618,14 +1720,10 @@ pub fn xml_to_context_node(
     root_node.ok_or(EpcisHashError::EmptyDocument)
 }
 
+#[cfg(feature = "xml")]
 fn find_events_in_tree(node: ContextNode, events: &mut Vec<ContextNode>) {
     let name_str = strip_epcis_namespace(node.name.as_deref().unwrap_or(""));
-    if name_str == "ObjectEvent"
-        || name_str == "AggregationEvent"
-        || name_str == "TransformationEvent"
-        || name_str == "AssociationEvent"
-        || name_str == "TransactionEvent"
-    {
+    if is_epcis_event_name(name_str) {
         events.push(node);
     } else {
         for child in node.children {
@@ -1634,7 +1732,7 @@ fn find_events_in_tree(node: ContextNode, events: &mut Vec<ContextNode>) {
     }
 }
 
-/// Computes the deterministic canonical hash for a given EPCIS event.
+/// Computes the deterministic canonical hash for a given EPCIS event using CBV 2.0 + SHA-256.
 ///
 /// Under the hood, this standardizes fields (such as timestamps), strips transient fields,
 /// orders child elements alphabetically, and generates a deterministic SHA-256 hash.
@@ -1648,7 +1746,7 @@ fn find_events_in_tree(node: ContextNode, events: &mut Vec<ContextNode>) {
 ///
 /// let event = ObjectEvent::new(
 ///     Utc::now(),
-///     "+00:00".to_string(),
+///     "+00:00",
 ///     Action::Observe
 /// );
 /// let event_enum = EPCISEvent::ObjectEvent(event);
@@ -1662,16 +1760,26 @@ fn find_events_in_tree(node: ContextNode, events: &mut Vec<ContextNode>) {
 ///
 /// Returns `EpcisHashError` if serialization to JSON or hashing fails.
 pub fn compute_canonical_hash(event: &EPCISEvent) -> Result<String, EpcisHashError> {
-    // Delegate to the same pipeline used for JSON documents so typed events
-    // and raw JSON always canonicalize identically.
+    compute_canonical_hash_with_options(event, HashOptions::default())
+}
+
+/// Computes the deterministic canonical hash for a given EPCIS event with configurable CBV version and algorithm.
+///
+/// # Errors
+///
+/// Returns `EpcisHashError` if serialization to JSON or hashing fails.
+pub fn compute_canonical_hash_with_options(
+    event: &EPCISEvent,
+    options: HashOptions,
+) -> Result<String, EpcisHashError> {
     let val = serde_json::to_value(event)?;
-    let prehash = canonicalize_json(&val, true)?;
-    Ok(compute_hash_from_prehash(&prehash))
+    let prehash = canonicalize_json_with_options(&val, options.cbv_version)?;
+    Ok(compute_hash_from_prehash_with_options(&prehash, options))
 }
 
 /// Collects `ignoreFields` declarations from the document (top level and
 /// query results) and registers them as `ignore:` entries in `namespaces`.
-fn register_ignore_fields(json_val: &Value, namespaces: &mut BTreeMap<String, String>) {
+pub(crate) fn register_ignore_fields(json_val: &Value, namespaces: &mut BTreeMap<String, String>) {
     let mut ignore_fields = vec![];
     let mut ignore_key = "repository-x:ignoreFields".to_string();
     for (k, v) in namespaces.iter() {
@@ -1730,11 +1838,76 @@ fn register_ignore_fields(json_val: &Value, namespaces: &mut BTreeMap<String, St
 /// # Errors
 ///
 /// Returns `EpcisHashError` if parsing fails.
+pub(crate) fn canonicalize_json_event_with_options(
+    item: &Value,
+    cbv_version: CbvVersion,
+    namespaces: &BTreeMap<String, String>,
+) -> Result<String, EpcisHashError> {
+    let mut event_node =
+        json_to_context_node(None, item, namespaces).ok_or(EpcisHashError::EmptyDocument)?;
+
+    let type_val = event_node
+        .children
+        .iter()
+        .find(|c| c.name.as_deref() == Some("type"))
+        .and_then(|c| c.value.clone())
+        .ok_or(EpcisHashError::MissingField { field: "type" })?;
+
+    event_node.name = None;
+    let bubbled = event_node.bubble_up_bare_extensions(None);
+    event_node.children.extend(bubbled);
+    event_node.sort_children(None, namespaces);
+
+    let mut prehash = format!("eventType={type_val}\n");
+    prehash.push_str(&event_node.to_prehash_string_with_version(None, cbv_version, namespaces));
+    Ok(prehash.replace(['\n', '\r'], ""))
+}
+
+#[cfg(feature = "xml")]
+pub(crate) fn canonicalize_xml_event_node_with_options(
+    mut event_node: ContextNode,
+    cbv_version: CbvVersion,
+    namespaces: &BTreeMap<String, String>,
+) -> Result<String, EpcisHashError> {
+    let type_val = event_node
+        .name
+        .as_deref()
+        .map(|n| strip_epcis_namespace(n).to_string())
+        .ok_or(EpcisHashError::MissingField { field: "eventType" })?;
+    event_node.name = None;
+    let bubbled = event_node.bubble_up_bare_extensions(None);
+    event_node.children.extend(bubbled);
+    event_node.sort_children(None, namespaces);
+
+    let mut prehash = format!("eventType={type_val}\n");
+    prehash.push_str(&event_node.to_prehash_string_with_version(None, cbv_version, namespaces));
+    Ok(prehash.replace(['\n', '\r'], ""))
+}
+
+/// Helper to generate pre-hash string from JSON value under CBV 1.2 or 2.0.
+///
+/// # Errors
+///
+/// Returns `EpcisHashError` if parsing fails.
 pub fn canonicalize_json(json_val: &Value, is_cbv_2_0: bool) -> Result<String, EpcisHashError> {
-    let mut namespaces = BTreeMap::new();
-    namespaces.insert("gs1".to_string(), "https://gs1.org/voc/".to_string());
-    namespaces.insert("cbv".to_string(), "https://ref.gs1.org/cbv/".to_string());
-    namespaces.insert("cbvmda".to_string(), "urn:epcglobal:cbv:mda".to_string());
+    let cbv_version = if is_cbv_2_0 {
+        CbvVersion::Cbv2_0
+    } else {
+        CbvVersion::Cbv1_2
+    };
+    canonicalize_json_with_options(json_val, cbv_version)
+}
+
+/// Helper to generate pre-hash string from JSON value with configurable [`CbvVersion`].
+///
+/// # Errors
+///
+/// Returns `EpcisHashError` if parsing fails.
+pub fn canonicalize_json_with_options(
+    json_val: &Value,
+    cbv_version: CbvVersion,
+) -> Result<String, EpcisHashError> {
+    let mut namespaces = seed_default_namespaces();
 
     if let Some(context_val) = json_val.get("@context") {
         extract_namespaces_from_json(context_val, &mut namespaces);
@@ -1769,26 +1942,11 @@ pub fn canonicalize_json(json_val: &Value, is_cbv_2_0: bool) -> Result<String, E
 
     let mut prehashes = vec![];
     for item in event_list_vals {
-        let mut event_node =
-            json_to_context_node(None, item, &namespaces).ok_or(EpcisHashError::EmptyDocument)?;
-
-        let type_val = event_node
-            .children
-            .iter()
-            .find(|c| c.name.as_deref() == Some("type"))
-            .and_then(|c| c.value.clone())
-            .ok_or(EpcisHashError::MissingField { field: "type" })?;
-
-        event_node.name = None;
-        let bubbled = event_node.bubble_up_bare_extensions(None);
-        event_node.children.extend(bubbled);
-        event_node.sort_children(None, &namespaces);
-
-        let mut prehash = format!("eventType={type_val}\n");
-        prehash.push_str(&event_node.to_prehash_string(None, is_cbv_2_0, &namespaces));
-
-        let stripped = prehash.replace(['\n', '\r'], "");
-        prehashes.push(stripped);
+        prehashes.push(canonicalize_json_event_with_options(
+            item,
+            cbv_version,
+            &namespaces,
+        )?);
     }
 
     Ok(prehashes.join("\n"))
@@ -1798,6 +1956,7 @@ pub fn canonicalize_json(json_val: &Value, is_cbv_2_0: bool) -> Result<String, E
 ///
 /// They may sit at the document root or inside the envelope (e.g.
 /// `EPCISBody/QueryResults`); event lists are never descended into.
+#[cfg(feature = "xml")]
 fn collect_xml_ignore_fields(node: &ContextNode, out: &mut Vec<String>) {
     for child in &node.children {
         let child_name = strip_epcis_namespace(child.name.as_deref().unwrap_or(""));
@@ -1816,16 +1975,32 @@ fn collect_xml_ignore_fields(node: &ContextNode, out: &mut Vec<String>) {
     }
 }
 
-/// Helper to generate pre-hash string from XML string.
+/// Helper to generate pre-hash string from XML string under CBV 1.2 or 2.0.
 ///
 /// # Errors
 ///
 /// Returns `EpcisHashError` if parsing fails.
+#[cfg(feature = "xml")]
 pub fn canonicalize_xml(xml_str: &str, is_cbv_2_0: bool) -> Result<String, EpcisHashError> {
-    let mut namespaces = BTreeMap::new();
-    namespaces.insert("gs1".to_string(), "https://gs1.org/voc/".to_string());
-    namespaces.insert("cbv".to_string(), "https://ref.gs1.org/cbv/".to_string());
-    namespaces.insert("cbvmda".to_string(), "urn:epcglobal:cbv:mda".to_string());
+    let cbv_version = if is_cbv_2_0 {
+        CbvVersion::Cbv2_0
+    } else {
+        CbvVersion::Cbv1_2
+    };
+    canonicalize_xml_with_options(xml_str, cbv_version)
+}
+
+/// Helper to generate pre-hash string from XML string with configurable [`CbvVersion`].
+///
+/// # Errors
+///
+/// Returns `EpcisHashError` if parsing fails.
+#[cfg(feature = "xml")]
+pub fn canonicalize_xml_with_options(
+    xml_str: &str,
+    cbv_version: CbvVersion,
+) -> Result<String, EpcisHashError> {
+    let mut namespaces = seed_default_namespaces();
 
     let root_node = xml_to_context_node(xml_str, &mut namespaces)?;
     let mut xml_ignore_fields = vec![];
@@ -1838,42 +2013,33 @@ pub fn canonicalize_xml(xml_str: &str, is_cbv_2_0: bool) -> Result<String, Epcis
     find_events_in_tree(root_node, &mut event_nodes);
 
     let mut prehashes = vec![];
-    for mut event_node in event_nodes {
-        let type_val = event_node
-            .name
-            .as_deref()
-            .map(|n| strip_epcis_namespace(n).to_string())
-            .ok_or(EpcisHashError::MissingField { field: "eventType" })?;
-        event_node.name = None;
-        let bubbled = event_node.bubble_up_bare_extensions(None);
-        event_node.children.extend(bubbled);
-        event_node.sort_children(None, &namespaces);
-
-        let mut prehash = format!("eventType={type_val}\n");
-        prehash.push_str(&event_node.to_prehash_string(None, is_cbv_2_0, &namespaces));
-
-        let stripped = prehash.replace(['\n', '\r'], "");
-        prehashes.push(stripped);
+    for event_node in event_nodes {
+        prehashes.push(canonicalize_xml_event_node_with_options(
+            event_node,
+            cbv_version,
+            &namespaces,
+        )?);
     }
 
     Ok(prehashes.join("\n"))
 }
 
-/// Hashes a pre-hash string to standard EPCIS URN format.
+/// Hashes a pre-hash string to standard EPCIS URN format using CBV 2.0 + SHA-256.
 #[must_use]
 pub fn compute_hash_from_prehash(prehash: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(prehash.as_bytes());
-    let hash_result = hasher.finalize();
-    let hash_hex = hash_result.iter().fold(
-        String::with_capacity(hash_result.len() * 2),
-        |mut acc, b| {
-            use std::fmt::Write;
-            let _ = write!(acc, "{b:02x}");
-            acc
-        },
-    );
-    format!("ni:///sha-256;{hash_hex}?ver=CBV2.0")
+    compute_hash_from_prehash_with_options(prehash, HashOptions::default())
+}
+
+/// Hashes a pre-hash string to standard EPCIS URN format using the given [`HashOptions`].
+#[must_use]
+pub fn compute_hash_from_prehash_with_options(prehash: &str, options: HashOptions) -> String {
+    let hash_hex = options.algorithm.digest_hex(prehash.as_bytes());
+    format!(
+        "ni:///{};{}?ver={}",
+        options.algorithm.ni_name(),
+        hash_hex,
+        options.cbv_version.ver_tag()
+    )
 }
 
 #[cfg(test)]
@@ -2085,6 +2251,10 @@ mod unit_tests {
             !result.starts_with("gs1:"),
             "expected expansion, got: {result}"
         );
+        assert_eq!(
+            try_format_web_vocabulary("urn:epcglobal:cbv:comp:easting"),
+            "https://ref.gs1.org/cbv/Comp-easting"
+        );
     }
 
     #[test]
@@ -2103,7 +2273,7 @@ mod unit_tests {
             children: vec![],
         };
         root.bubble_up_bare_extensions(None);
-        assert!(root.children.is_empty());
+        assert_eq!(root.children, []);
     }
 
     #[test]
@@ -2150,21 +2320,52 @@ mod unit_tests {
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-#[cfg(feature = "wasm")]
+#[cfg(all(feature = "wasm", feature = "xml"))]
 /// Generates canonical hashes for all events in an XML document in WebAssembly environments.
 ///
 /// # Errors
 /// Returns an error string if XML parsing or canonicalization fails.
 #[wasm_bindgen]
 pub fn hash_xml_document_wasm(xml_str: &str, is_cbv_2_0: bool) -> Result<String, String> {
-    let prehashes = canonicalize_xml(xml_str, is_cbv_2_0).map_err(|e| e.to_string())?;
-    let mut hashes = Vec::new();
-    for line in prehashes.lines() {
-        if !line.trim().is_empty() {
-            hashes.push(compute_hash_from_prehash(line));
-        }
-    }
-    Ok(hashes.join("\n"))
+    let ver = if is_cbv_2_0 {
+        CbvVersion::Cbv2_0
+    } else {
+        CbvVersion::Cbv1_2
+    };
+    let opts = HashOptions::new(ver, HashAlgorithm::Sha256);
+    let prehashes =
+        canonicalize_xml_with_options(xml_str, opts.cbv_version).map_err(|e| e.to_string())?;
+    Ok(prehashes
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| compute_hash_from_prehash_with_options(line, opts))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[cfg(all(feature = "wasm", feature = "xml"))]
+/// Generates canonical hashes for all events in an XML document with configurable CBV version and algorithm.
+///
+/// # Errors
+/// Returns an error string if options, XML parsing, or canonicalization fail.
+#[wasm_bindgen]
+pub fn hash_xml_document_with_options_wasm(
+    xml_str: &str,
+    cbv_version: &str,
+    algorithm: &str,
+) -> Result<String, String> {
+    let opts = HashOptions::new(
+        CbvVersion::from_str(cbv_version).map_err(|e| e.to_string())?,
+        HashAlgorithm::from_str(algorithm).map_err(|e| e.to_string())?,
+    );
+    let prehashes =
+        canonicalize_xml_with_options(xml_str, opts.cbv_version).map_err(|e| e.to_string())?;
+    Ok(prehashes
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| compute_hash_from_prehash_with_options(line, opts))
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 #[cfg(feature = "wasm")]
@@ -2174,13 +2375,45 @@ pub fn hash_xml_document_wasm(xml_str: &str, is_cbv_2_0: bool) -> Result<String,
 /// Returns an error string if JSON parsing or canonicalization fails.
 #[wasm_bindgen]
 pub fn hash_json_document_wasm(json_str: &str, is_cbv_2_0: bool) -> Result<String, String> {
+    let ver = if is_cbv_2_0 {
+        CbvVersion::Cbv2_0
+    } else {
+        CbvVersion::Cbv1_2
+    };
+    let opts = HashOptions::new(ver, HashAlgorithm::Sha256);
     let json_val = serde_json::from_str(json_str).map_err(|e| e.to_string())?;
-    let prehashes = canonicalize_json(&json_val, is_cbv_2_0).map_err(|e| e.to_string())?;
-    let mut hashes = Vec::new();
-    for line in prehashes.lines() {
-        if !line.trim().is_empty() {
-            hashes.push(compute_hash_from_prehash(line));
-        }
-    }
-    Ok(hashes.join("\n"))
+    let prehashes =
+        canonicalize_json_with_options(&json_val, opts.cbv_version).map_err(|e| e.to_string())?;
+    Ok(prehashes
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| compute_hash_from_prehash_with_options(line, opts))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[cfg(feature = "wasm")]
+/// Generates canonical hashes for all events in a JSON/JSON-LD document with configurable CBV version and algorithm.
+///
+/// # Errors
+/// Returns an error string if options, JSON parsing, or canonicalization fail.
+#[wasm_bindgen]
+pub fn hash_json_document_with_options_wasm(
+    json_str: &str,
+    cbv_version: &str,
+    algorithm: &str,
+) -> Result<String, String> {
+    let opts = HashOptions::new(
+        CbvVersion::from_str(cbv_version).map_err(|e| e.to_string())?,
+        HashAlgorithm::from_str(algorithm).map_err(|e| e.to_string())?,
+    );
+    let json_val = serde_json::from_str(json_str).map_err(|e| e.to_string())?;
+    let prehashes =
+        canonicalize_json_with_options(&json_val, opts.cbv_version).map_err(|e| e.to_string())?;
+    Ok(prehashes
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| compute_hash_from_prehash_with_options(line, opts))
+        .collect::<Vec<_>>()
+        .join("\n"))
 }

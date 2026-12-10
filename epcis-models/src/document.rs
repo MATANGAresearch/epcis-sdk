@@ -1,10 +1,5 @@
 //! `EPCISDocument` schema definition.
 
-#![deny(missing_docs)]
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-#![allow(clippy::module_name_repetitions)]
-
 use crate::events::EPCISEvent;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -182,7 +177,7 @@ pub mod opt_datetime_serde {
 }
 
 /// Represents the top-level EPCIS 2.0 JSON-LD Document.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EPCISDocument {
     /// Context property containing schema mappings for JSON-LD compliance.
@@ -251,6 +246,7 @@ impl EPCISDocument {
     ///
     /// Returns [`crate::EpcisModelError::InvalidXml`] if the document is not
     /// well-formed EPCIS 2.0 XML.
+    #[cfg(feature = "xml")]
     pub fn from_xml(xml_str: &str) -> Result<Self, crate::EpcisModelError> {
         let json_shape = crate::xml::epcis_xml_to_json(xml_str)?;
         serde_json::from_value(json_shape)
@@ -268,6 +264,7 @@ impl EPCISDocument {
     ///
     /// Returns [`crate::EpcisModelError::InvalidXml`] if the document cannot
     /// be represented (e.g. serialization of a field fails).
+    #[cfg(feature = "xml")]
     pub fn to_xml(&self) -> Result<String, crate::EpcisModelError> {
         let json_shape = serde_json::to_value(self)
             .map_err(|e| crate::EpcisModelError::InvalidXml(e.to_string()))?;
@@ -276,7 +273,7 @@ impl EPCISDocument {
 }
 
 /// Header containing metadata and master data dictionary elements.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EPCISHeader {
     /// Optional master data vocabulary list
@@ -285,7 +282,7 @@ pub struct EPCISHeader {
 }
 
 /// List of master data elements mapped to vocabularies.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EPCISMasterData {
     /// The master data vocabulary list
@@ -293,7 +290,7 @@ pub struct EPCISMasterData {
 }
 
 /// A master data vocabulary: a type plus its element list.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Vocabulary {
     /// Type of the vocabulary (e.g. `urn:epcglobal:epcis:vtype:BusinessLocation`)
@@ -304,7 +301,7 @@ pub struct Vocabulary {
 }
 
 /// A single master data element: an identifier with attributes and children.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VocabularyElement {
     /// Identifier of the element
@@ -318,7 +315,7 @@ pub struct VocabularyElement {
 }
 
 /// Attribute property value within vocabulary configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VocabularyAttribute {
     /// Attribute identifier
@@ -330,7 +327,7 @@ pub struct VocabularyAttribute {
 }
 
 /// Body container holding the array of EPCIS events.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EPCISBody {
     /// List of events in the body
@@ -339,7 +336,7 @@ pub struct EPCISBody {
 
 /// Represents a top-level EPCIS 2.0 query document (`EPCISQueryDocument`),
 /// the envelope returned by EPCIS query interfaces.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EPCISQueryDocument {
     /// Context property containing schema mappings for JSON-LD compliance.
@@ -378,6 +375,7 @@ impl EPCISQueryDocument {
     ///
     /// Returns [`crate::EpcisModelError::InvalidXml`] if the document is not
     /// well-formed EPCIS 2.0 query XML.
+    #[cfg(feature = "xml")]
     pub fn from_xml(xml_str: &str) -> Result<Self, crate::EpcisModelError> {
         let json_shape = crate::xml::epcis_query_xml_to_json(xml_str)?;
         serde_json::from_value(json_shape)
@@ -390,6 +388,7 @@ impl EPCISQueryDocument {
     ///
     /// Returns [`crate::EpcisModelError::InvalidXml`] if the document cannot
     /// be represented.
+    #[cfg(feature = "xml")]
     pub fn to_xml(&self) -> Result<String, crate::EpcisModelError> {
         let json_shape = serde_json::to_value(self)
             .map_err(|e| crate::EpcisModelError::InvalidXml(e.to_string()))?;
@@ -398,7 +397,7 @@ impl EPCISQueryDocument {
 }
 
 /// Body container of a query document.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EPCISQueryBody {
     /// The results of the query
@@ -406,7 +405,7 @@ pub struct EPCISQueryBody {
 }
 
 /// Results envelope of an EPCIS query.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryResults {
     /// Identifier of the standing-query subscription, if any
@@ -422,14 +421,14 @@ pub struct QueryResults {
 }
 
 /// Result payload holding the matched events.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultsBody {
     /// List of events returned by the query
     pub event_list: Vec<EPCISEvent>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "xml"))]
 mod tests {
     use super::*;
     use crate::events::ObjectEvent;
@@ -570,5 +569,30 @@ mod tests {
                 .unwrap()
                 .contains("https://ns.example.com/epcis/")
         );
+    }
+
+    #[test]
+    fn test_certification_info_and_persistent_disposition_roundtrip() {
+        use crate::cbv::{Disposition, StandardDisposition};
+        use crate::events::{PersistentDisposition, TransformationEvent};
+        use crate::types::CertificationInfo;
+
+        let mut obj = ObjectEvent::new(Utc::now(), "+00:00".to_string(), Action::Observe);
+        obj.certification_info = Some(CertificationInfo::from(vec![
+            "https://example.com/cert/a".to_string(),
+            "https://example.com/cert/b".to_string(),
+        ]));
+
+        let mut tx = TransformationEvent::new(Utc::now(), "+00:00".to_string());
+        tx.certification_info = Some(CertificationInfo::from("https://example.com/cert/single"));
+        tx.persistent_disposition = Some(PersistentDisposition {
+            set: Some(vec![Disposition::from(StandardDisposition::Conformant)]),
+            unset: None,
+        });
+
+        let doc = EPCISDocument::new(vec![EPCISEvent::from(obj), EPCISEvent::from(tx)]);
+        let xml = doc.to_xml().unwrap();
+        let parsed = EPCISDocument::from_xml(&xml).unwrap();
+        assert_eq!(parsed.epcis_body.event_list, doc.epcis_body.event_list);
     }
 }

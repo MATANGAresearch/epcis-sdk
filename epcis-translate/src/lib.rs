@@ -1,12 +1,23 @@
 #![doc = include_str!("../README.md")]
-#![deny(missing_docs)]
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-#![allow(clippy::module_name_repetitions)]
+#![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(docsrs, feature(doc_auto_cfg))]
+#![forbid(unsafe_code)]
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(feature = "alloc")]
+use alloc::string::{String, ToString};
+use core::fmt;
+
+pub mod element_string;
+pub mod tds;
+
+pub use element_string::{Gs1ElementString, Gs1Key, parse_element_string};
+pub use tds::Tds96;
 
 /// Parsing errors that can occur during identifier translation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ParseError {
     /// The URN scheme or prefix is invalid (e.g. missing "urn:epc:id:").
     InvalidPrefix,
@@ -16,20 +27,23 @@ pub enum ParseError {
     ExtraFields,
     /// General format error.
     InvalidFormat,
+    /// The GS1 Luhn-like check digit failed verification.
+    InvalidCheckDigit,
 }
 
-impl std::fmt::Display for ParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParseError::InvalidPrefix => write!(f, "Invalid identifier prefix"),
             ParseError::MissingField => write!(f, "Missing field in identifier"),
             ParseError::ExtraFields => write!(f, "Unexpected extra fields"),
             ParseError::InvalidFormat => write!(f, "Invalid identifier format"),
+            ParseError::InvalidCheckDigit => write!(f, "Invalid GS1 check digit"),
         }
     }
 }
 
-impl std::error::Error for ParseError {}
+impl core::error::Error for ParseError {}
 
 /// Serialized Global Trade Item Number (SGTIN).
 ///
@@ -48,7 +62,7 @@ impl std::error::Error for ParseError {}
 /// let dl = sgtin.to_digital_link("https://id.gs1.org");
 /// assert_eq!(dl, "https://id.gs1.org/01/04012345987652/21/12345");
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Sgtin<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -93,13 +107,24 @@ impl<'a> Sgtin<'a> {
         })
     }
 
-    /// Converts the SGTIN to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the SGTIN URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:sgtin:{}.{}{}.{}",
             self.company_prefix, self.indicator, self.item_ref, self.serial_number
         )
+    }
+
+    /// Converts the SGTIN to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses an SGTIN from a GS1 Digital Link path structure.
@@ -107,7 +132,7 @@ impl<'a> Sgtin<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if digital link pattern is not matched.
+    /// Returns `ParseError` if digital link pattern is not matched or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         let idx = url.find("/01/").ok_or(ParseError::InvalidFormat)?;
         let path = &url[idx + 4..];
@@ -122,6 +147,7 @@ impl<'a> Sgtin<'a> {
         if gtin.len() != 14 || !is_ascii_digits(gtin) {
             return Err(ParseError::InvalidFormat);
         }
+        verify_check_digit(gtin)?;
         if prefix_len >= 13 {
             return Err(ParseError::InvalidFormat);
         }
@@ -138,22 +164,39 @@ impl<'a> Sgtin<'a> {
         })
     }
 
-    /// Converts the SGTIN to a Digital Link URL using a default base domain.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        // Compute dummy check digit or placeholder for check digit
-        // Typically it is a single check digit (we use 0 or calculate standard Luhn checksum)
-        // Let's use standard GS1 Luhn checksum for correctness
-        let gtin_without_check =
-            format!("{}{}{}", self.indicator, self.company_prefix, self.item_ref);
-        let check_digit = calculate_check_digit(&gtin_without_check);
-        format!(
-            "{}/01/{}{}/21/{}",
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        let check_digit =
+            calculate_check_digit_parts(&[self.indicator, self.company_prefix, self.item_ref]);
+        write!(
+            f,
+            "{}/01/{}{}{}{}/21/{}",
             base_url.trim_end_matches('/'),
-            gtin_without_check,
+            self.indicator,
+            self.company_prefix,
+            self.item_ref,
             check_digit,
             self.serial_number
         )
+    }
+
+    /// Converts the SGTIN to a Digital Link URL using a default base domain.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Sgtin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
     }
 }
 
@@ -174,7 +217,7 @@ impl<'a> Sgtin<'a> {
 /// let dl = sscc.to_digital_link("https://id.gs1.org");
 /// assert_eq!(dl, "https://id.gs1.org/00/040123451234567894");
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Sscc<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -215,13 +258,24 @@ impl<'a> Sscc<'a> {
         })
     }
 
-    /// Converts the SSCC to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the SSCC URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:sscc:{}.{}{}",
             self.company_prefix, self.extension_digit, self.serial_ref
         )
+    }
+
+    /// Converts the SSCC to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses an SSCC from a GS1 Digital Link path structure.
@@ -229,7 +283,7 @@ impl<'a> Sscc<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         let idx = url.find("/00/").ok_or(ParseError::InvalidFormat)?;
         let path = &url[idx + 4..];
@@ -239,6 +293,7 @@ impl<'a> Sscc<'a> {
         if sscc.len() != 18 || !is_ascii_digits(sscc) {
             return Err(ParseError::InvalidFormat);
         }
+        verify_check_digit(sscc)?;
         if prefix_len >= 17 {
             return Err(ParseError::InvalidFormat);
         }
@@ -254,20 +309,41 @@ impl<'a> Sscc<'a> {
         })
     }
 
-    /// Converts the SSCC to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        let sscc_without_check = format!(
-            "{}{}{}",
-            self.extension_digit, self.company_prefix, self.serial_ref
-        );
-        let check_digit = calculate_check_digit(&sscc_without_check);
-        format!(
-            "{}/00/{}{}",
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        let check_digit = calculate_check_digit_parts(&[
+            self.extension_digit,
+            self.company_prefix,
+            self.serial_ref,
+        ]);
+        write!(
+            f,
+            "{}/00/{}{}{}{}",
             base_url.trim_end_matches('/'),
-            sscc_without_check,
+            self.extension_digit,
+            self.company_prefix,
+            self.serial_ref,
             check_digit
         )
+    }
+
+    /// Converts the SSCC to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Sscc<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
     }
 }
 
@@ -288,7 +364,7 @@ impl<'a> Sscc<'a> {
 /// let dl = sgln.to_digital_link("https://id.gs1.org");
 /// assert_eq!(dl, "https://id.gs1.org/414/4012345012347/254/567");
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Sgln<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -332,13 +408,24 @@ impl<'a> Sgln<'a> {
         })
     }
 
-    /// Converts the SGLN to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the SGLN URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:sgln:{}.{}.{}",
             self.company_prefix, self.location_reference, self.extension
         )
+    }
+
+    /// Converts the SGLN to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses an SGLN from a GS1 Digital Link path structure.
@@ -346,7 +433,7 @@ impl<'a> Sgln<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         let idx = url.find("/414/").ok_or(ParseError::InvalidFormat)?;
         let path = &url[idx + 5..];
@@ -364,6 +451,7 @@ impl<'a> Sgln<'a> {
         if gln.len() != 13 || !is_ascii_digits(gln) {
             return Err(ParseError::InvalidFormat);
         }
+        verify_check_digit(gln)?;
         if prefix_len >= 12 {
             return Err(ParseError::InvalidFormat);
         }
@@ -378,36 +466,58 @@ impl<'a> Sgln<'a> {
         })
     }
 
-    /// Converts the SGLN to a Digital Link URL.
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
     ///
-    /// Extension `"0"` means "no extension" per GS1, so the `/254/` qualifier
-    /// is omitted in that case — matching the canonical form used by
-    /// `epcis-hash` when normalizing SGLN URNs.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        let gln_without_check = format!("{}{}", self.company_prefix, self.location_reference);
-        let check_digit = calculate_check_digit(&gln_without_check);
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        let check_digit =
+            calculate_check_digit_parts(&[self.company_prefix, self.location_reference]);
         if self.extension == "0" {
-            format!(
-                "{}/414/{}{}",
+            write!(
+                f,
+                "{}/414/{}{}{}",
                 base_url.trim_end_matches('/'),
-                gln_without_check,
+                self.company_prefix,
+                self.location_reference,
                 check_digit
             )
         } else {
-            format!(
-                "{}/414/{}{}/254/{}",
+            write!(
+                f,
+                "{}/414/{}{}{}/254/{}",
                 base_url.trim_end_matches('/'),
-                gln_without_check,
+                self.company_prefix,
+                self.location_reference,
                 check_digit,
                 self.extension
             )
         }
     }
+
+    /// Converts the SGLN to a Digital Link URL.
+    ///
+    /// Extension `"0"` means "no extension" per GS1, so the `/254/` qualifier
+    /// is omitted in that case — matching the canonical form used by
+    /// `epcis-hash` when normalizing SGLN URNs.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Sgln<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
+    }
 }
 
 /// Global Returnable Asset Identifier (GRAI).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Grai<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -449,13 +559,24 @@ impl<'a> Grai<'a> {
         })
     }
 
-    /// Converts the GRAI to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the GRAI URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:grai:{}.{}.{}",
             self.company_prefix, self.asset_type, self.serial_number
         )
+    }
+
+    /// Converts the GRAI to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses a GRAI from a GS1 Digital Link path structure.
@@ -463,7 +584,7 @@ impl<'a> Grai<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         let idx = url.find("/8003/").ok_or(ParseError::InvalidFormat)?;
         let path = &url[idx + 6..];
@@ -478,6 +599,7 @@ impl<'a> Grai<'a> {
         if !is_ascii_digits(grai_id) {
             return Err(ParseError::InvalidFormat);
         }
+        verify_check_digit(grai_id)?;
 
         if prefix_len >= 12 {
             return Err(ParseError::InvalidFormat);
@@ -494,23 +616,42 @@ impl<'a> Grai<'a> {
         })
     }
 
-    /// Converts the GRAI to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        let grai_without_check = format!("0{}{}", self.company_prefix, self.asset_type);
-        let check_digit = calculate_check_digit(&grai_without_check);
-        format!(
-            "{}/8003/{}{}{}",
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        let check_digit = calculate_check_digit_parts(&["0", self.company_prefix, self.asset_type]);
+        write!(
+            f,
+            "{}/8003/0{}{}{}{}",
             base_url.trim_end_matches('/'),
-            grai_without_check,
+            self.company_prefix,
+            self.asset_type,
             check_digit,
             self.serial_number
         )
     }
+
+    /// Converts the GRAI to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Grai<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
+    }
 }
 
 /// Global Individual Asset Identifier (GIAI).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Giai<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -548,13 +689,24 @@ impl<'a> Giai<'a> {
         })
     }
 
-    /// Converts the GIAI to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the GIAI URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:giai:{}.{}",
             self.company_prefix, self.individual_asset_reference
         )
+    }
+
+    /// Converts the GIAI to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses a GIAI from a GS1 Digital Link path structure.
@@ -586,20 +738,39 @@ impl<'a> Giai<'a> {
         })
     }
 
-    /// Converts the GIAI to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        format!(
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "{}/8004/{}{}",
             base_url.trim_end_matches('/'),
             self.company_prefix,
             self.individual_asset_reference
         )
     }
+
+    /// Converts the GIAI to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Giai<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
+    }
 }
 
 /// Party Global Location Number (PGLN).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Pgln<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -636,10 +807,24 @@ impl<'a> Pgln<'a> {
         })
     }
 
+    /// Writes the PGLN URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
+            "urn:epc:id:pgln:{}.{}",
+            self.company_prefix, self.party_ref
+        )
+    }
+
     /// Converts the PGLN to its URN representation.
+    #[cfg(feature = "alloc")]
     #[must_use]
     pub fn to_urn(&self) -> String {
-        format!("urn:epc:id:pgln:{}.{}", self.company_prefix, self.party_ref)
+        self.to_string()
     }
 
     /// Parses a PGLN from a GS1 Digital Link path structure.
@@ -647,7 +832,7 @@ impl<'a> Pgln<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         let idx = url.find("/417/").ok_or(ParseError::InvalidFormat)?;
         let path = &url[idx + 5..];
@@ -656,6 +841,7 @@ impl<'a> Pgln<'a> {
         if gln.len() != 13 || !is_ascii_digits(gln) {
             return Err(ParseError::InvalidFormat);
         }
+        verify_check_digit(gln)?;
         if prefix_len >= 12 {
             return Err(ParseError::InvalidFormat);
         }
@@ -666,22 +852,41 @@ impl<'a> Pgln<'a> {
         })
     }
 
-    /// Converts the PGLN to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        let gln_without_check = format!("{}{}", self.company_prefix, self.party_ref);
-        let check_digit = calculate_check_digit(&gln_without_check);
-        format!(
-            "{}/417/{}{}",
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        let check_digit = calculate_check_digit_parts(&[self.company_prefix, self.party_ref]);
+        write!(
+            f,
+            "{}/417/{}{}{}",
             base_url.trim_end_matches('/'),
-            gln_without_check,
+            self.company_prefix,
+            self.party_ref,
             check_digit
         )
+    }
+
+    /// Converts the PGLN to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Pgln<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
     }
 }
 
 /// Global Document Type Identifier (GDTI).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Gdti<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -723,13 +928,24 @@ impl<'a> Gdti<'a> {
         })
     }
 
-    /// Converts the GDTI to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the GDTI URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:gdti:{}.{}.{}",
             self.company_prefix, self.doc_type, self.serial_number
         )
+    }
+
+    /// Converts the GDTI to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses a GDTI from a GS1 Digital Link path structure.
@@ -737,7 +953,7 @@ impl<'a> Gdti<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         let idx = url.find("/253/").ok_or(ParseError::InvalidFormat)?;
         let path = &url[idx + 5..];
@@ -749,6 +965,7 @@ impl<'a> Gdti<'a> {
         if !is_ascii_digits(gdti_id) || prefix_len >= 12 {
             return Err(ParseError::InvalidFormat);
         }
+        verify_check_digit(gdti_id)?;
 
         Ok(Self {
             company_prefix: &gdti_id[0..prefix_len],
@@ -757,23 +974,42 @@ impl<'a> Gdti<'a> {
         })
     }
 
-    /// Converts the GDTI to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        let gdti_without_check = format!("{}{}", self.company_prefix, self.doc_type);
-        let check_digit = calculate_check_digit(&gdti_without_check);
-        format!(
-            "{}/253/{}{}{}",
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        let check_digit = calculate_check_digit_parts(&[self.company_prefix, self.doc_type]);
+        write!(
+            f,
+            "{}/253/{}{}{}{}",
             base_url.trim_end_matches('/'),
-            gdti_without_check,
+            self.company_prefix,
+            self.doc_type,
             check_digit,
             self.serial_number
         )
     }
+
+    /// Converts the GDTI to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Gdti<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
+    }
 }
 
 /// Global Service Relation Number — Recipient (GSRN).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Gsrn<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -795,13 +1031,24 @@ impl<'a> Gsrn<'a> {
         })
     }
 
-    /// Converts the GSRN to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the GSRN URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:gsrn:{}.{}",
             self.company_prefix, self.service_ref
         )
+    }
+
+    /// Converts the GSRN to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses a GSRN from a GS1 Digital Link path structure.
@@ -809,7 +1056,7 @@ impl<'a> Gsrn<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         gsrn_like_from_digital_link(url, "/8018/", prefix_len).map(
             |(company_prefix, service_ref)| Self {
@@ -819,15 +1066,33 @@ impl<'a> Gsrn<'a> {
         )
     }
 
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        gsrn_like_write_digital_link(base_url, "8018", self.company_prefix, self.service_ref, f)
+    }
+
     /// Converts the GSRN to a Digital Link URL.
+    #[cfg(feature = "alloc")]
     #[must_use]
     pub fn to_digital_link(&self, base_url: &str) -> String {
-        gsrn_like_to_digital_link(base_url, "8018", self.company_prefix, self.service_ref)
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Gsrn<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
     }
 }
 
 /// Global Service Relation Number — Provider (GSRNP).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Gsrnp<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -849,13 +1114,24 @@ impl<'a> Gsrnp<'a> {
         })
     }
 
-    /// Converts the GSRNP to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the GSRNP URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:gsrnp:{}.{}",
             self.company_prefix, self.service_ref
         )
+    }
+
+    /// Converts the GSRNP to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses a GSRNP from a GS1 Digital Link path structure.
@@ -863,7 +1139,7 @@ impl<'a> Gsrnp<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         gsrn_like_from_digital_link(url, "/8017/", prefix_len).map(
             |(company_prefix, service_ref)| Self {
@@ -873,10 +1149,28 @@ impl<'a> Gsrnp<'a> {
         )
     }
 
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        gsrn_like_write_digital_link(base_url, "8017", self.company_prefix, self.service_ref, f)
+    }
+
     /// Converts the GSRNP to a Digital Link URL.
+    #[cfg(feature = "alloc")]
     #[must_use]
     pub fn to_digital_link(&self, base_url: &str) -> String {
-        gsrn_like_to_digital_link(base_url, "8017", self.company_prefix, self.service_ref)
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Gsrnp<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
     }
 }
 
@@ -907,28 +1201,30 @@ fn gsrn_like_from_digital_link<'a>(
     if gsrn.len() != 18 || !is_ascii_digits(gsrn) {
         return Err(ParseError::InvalidFormat);
     }
+    verify_check_digit(gsrn)?;
     if prefix_len >= 17 {
         return Err(ParseError::InvalidFormat);
     }
     Ok((&gsrn[0..prefix_len], &gsrn[prefix_len..17]))
 }
 
-fn gsrn_like_to_digital_link(
+fn gsrn_like_write_digital_link(
     base_url: &str,
     ai: &str,
     company_prefix: &str,
     service_ref: &str,
-) -> String {
-    let without_check = format!("{company_prefix}{service_ref}");
-    let check_digit = calculate_check_digit(&without_check);
-    format!(
-        "{}/{ai}/{without_check}{check_digit}",
+    f: &mut impl fmt::Write,
+) -> fmt::Result {
+    let check_digit = calculate_check_digit_parts(&[company_prefix, service_ref]);
+    write!(
+        f,
+        "{}/{ai}/{company_prefix}{service_ref}{check_digit}",
         base_url.trim_end_matches('/')
     )
 }
 
 /// Serialized Global Coupon Number (SGCN).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Sgcn<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -973,13 +1269,24 @@ impl<'a> Sgcn<'a> {
         })
     }
 
-    /// Converts the SGCN to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the SGCN URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:sgcn:{}.{}.{}",
             self.company_prefix, self.coupon_ref, self.serial_number
         )
+    }
+
+    /// Converts the SGCN to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses an SGCN from a GS1 Digital Link path structure.
@@ -987,7 +1294,7 @@ impl<'a> Sgcn<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         let idx = url.find("/255/").ok_or(ParseError::InvalidFormat)?;
         let path = &url[idx + 5..];
@@ -999,6 +1306,7 @@ impl<'a> Sgcn<'a> {
         if !is_ascii_digits(gcn_id) || !is_ascii_digits(serial_number) || prefix_len >= 12 {
             return Err(ParseError::InvalidFormat);
         }
+        verify_check_digit(gcn_id)?;
 
         Ok(Self {
             company_prefix: &gcn_id[0..prefix_len],
@@ -1007,23 +1315,42 @@ impl<'a> Sgcn<'a> {
         })
     }
 
-    /// Converts the SGCN to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        let gcn_without_check = format!("{}{}", self.company_prefix, self.coupon_ref);
-        let check_digit = calculate_check_digit(&gcn_without_check);
-        format!(
-            "{}/255/{}{}{}",
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        let check_digit = calculate_check_digit_parts(&[self.company_prefix, self.coupon_ref]);
+        write!(
+            f,
+            "{}/255/{}{}{}{}",
             base_url.trim_end_matches('/'),
-            gcn_without_check,
+            self.company_prefix,
+            self.coupon_ref,
             check_digit,
             self.serial_number
         )
     }
+
+    /// Converts the SGCN to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Sgcn<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
+    }
 }
 
 /// Global Identification Number for Consignment (GINC).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ginc<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -1059,13 +1386,24 @@ impl<'a> Ginc<'a> {
         })
     }
 
-    /// Converts the GINC to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the GINC URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:ginc:{}.{}",
             self.company_prefix, self.consignment_ref
         )
+    }
+
+    /// Converts the GINC to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses a GINC from a GS1 Digital Link path structure.
@@ -1093,20 +1431,39 @@ impl<'a> Ginc<'a> {
         })
     }
 
-    /// Converts the GINC to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        format!(
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "{}/401/{}{}",
             base_url.trim_end_matches('/'),
             self.company_prefix,
             self.consignment_ref
         )
     }
+
+    /// Converts the GINC to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Ginc<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
+    }
 }
 
 /// Global Shipment Identification Number (GSIN).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Gsin<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -1143,13 +1500,24 @@ impl<'a> Gsin<'a> {
         })
     }
 
-    /// Converts the GSIN to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the GSIN URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:gsin:{}.{}",
             self.company_prefix, self.shipper_ref
         )
+    }
+
+    /// Converts the GSIN to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses a GSIN from a GS1 Digital Link path structure.
@@ -1157,7 +1525,7 @@ impl<'a> Gsin<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         let idx = url.find("/402/").ok_or(ParseError::InvalidFormat)?;
         let path = &url[idx + 5..];
@@ -1166,6 +1534,7 @@ impl<'a> Gsin<'a> {
         if gsin.len() != 17 || !is_ascii_digits(gsin) {
             return Err(ParseError::InvalidFormat);
         }
+        verify_check_digit(gsin)?;
         if prefix_len >= 16 {
             return Err(ParseError::InvalidFormat);
         }
@@ -1176,22 +1545,41 @@ impl<'a> Gsin<'a> {
         })
     }
 
-    /// Converts the GSIN to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        let gsin_without_check = format!("{}{}", self.company_prefix, self.shipper_ref);
-        let check_digit = calculate_check_digit(&gsin_without_check);
-        format!(
-            "{}/402/{}{}",
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        let check_digit = calculate_check_digit_parts(&[self.company_prefix, self.shipper_ref]);
+        write!(
+            f,
+            "{}/402/{}{}{}",
             base_url.trim_end_matches('/'),
-            gsin_without_check,
+            self.company_prefix,
+            self.shipper_ref,
             check_digit
         )
+    }
+
+    /// Converts the GSIN to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Gsin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
     }
 }
 
 /// Individual Trade Item Piece (ITIP).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Itip<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -1248,10 +1636,14 @@ impl<'a> Itip<'a> {
         })
     }
 
-    /// Converts the ITIP to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the ITIP URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:itip:{}.{}{}.{}.{}.{}",
             self.company_prefix,
             self.indicator,
@@ -1262,12 +1654,19 @@ impl<'a> Itip<'a> {
         )
     }
 
+    /// Converts the ITIP to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
+    }
+
     /// Parses an ITIP from a GS1 Digital Link path structure.
     /// E.g. `/8006/ITIP/21/SERIAL` (14-digit GTIN + 2-digit piece + 2-digit total)
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         let idx = url.find("/8006/").ok_or(ParseError::InvalidFormat)?;
         let path = &url[idx + 6..];
@@ -1282,6 +1681,7 @@ impl<'a> Itip<'a> {
         if itip.len() != 18 || !is_ascii_digits(itip) {
             return Err(ParseError::InvalidFormat);
         }
+        verify_check_digit(&itip[..14])?;
         if prefix_len >= 13 {
             return Err(ParseError::InvalidFormat);
         }
@@ -1296,26 +1696,46 @@ impl<'a> Itip<'a> {
         })
     }
 
-    /// Converts the ITIP to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        let gtin_without_check =
-            format!("{}{}{}", self.indicator, self.company_prefix, self.item_ref);
-        let check_digit = calculate_check_digit(&gtin_without_check);
-        format!(
-            "{}/8006/{}{}{}{}/21/{}",
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        let check_digit =
+            calculate_check_digit_parts(&[self.indicator, self.company_prefix, self.item_ref]);
+        write!(
+            f,
+            "{}/8006/{}{}{}{}{}{}/21/{}",
             base_url.trim_end_matches('/'),
-            gtin_without_check,
+            self.indicator,
+            self.company_prefix,
+            self.item_ref,
             check_digit,
             self.piece,
             self.total,
             self.serial_number
         )
     }
+
+    /// Converts the ITIP to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Itip<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
+    }
 }
 
 /// Unit Pack Identifier (UPUI).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Upui<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -1358,13 +1778,24 @@ impl<'a> Upui<'a> {
         })
     }
 
-    /// Converts the UPUI to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the UPUI URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:upui:{}.{}{}.{}",
             self.company_prefix, self.indicator, self.item_ref, self.serial_number
         )
+    }
+
+    /// Converts the UPUI to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses a UPUI from a GS1 Digital Link path structure.
@@ -1372,7 +1803,7 @@ impl<'a> Upui<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         let (gtin, serial_number) = gtin_with_qualifier(url, "235")?;
         if prefix_len >= 13 {
@@ -1386,24 +1817,44 @@ impl<'a> Upui<'a> {
         })
     }
 
-    /// Converts the UPUI to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        let gtin_without_check =
-            format!("{}{}{}", self.indicator, self.company_prefix, self.item_ref);
-        let check_digit = calculate_check_digit(&gtin_without_check);
-        format!(
-            "{}/01/{}{}/235/{}",
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        let check_digit =
+            calculate_check_digit_parts(&[self.indicator, self.company_prefix, self.item_ref]);
+        write!(
+            f,
+            "{}/01/{}{}{}{}/235/{}",
             base_url.trim_end_matches('/'),
-            gtin_without_check,
+            self.indicator,
+            self.company_prefix,
+            self.item_ref,
             check_digit,
             self.serial_number
         )
     }
+
+    /// Converts the UPUI to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Upui<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
+    }
 }
 
 /// Component / Part Identifier (CPI).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Cpi<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -1448,13 +1899,24 @@ impl<'a> Cpi<'a> {
         })
     }
 
-    /// Converts the CPI to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the CPI URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:id:cpi:{}.{}.{}",
             self.company_prefix, self.part_ref, self.serial_number
         )
+    }
+
+    /// Converts the CPI to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses a CPI from a GS1 Digital Link path structure.
@@ -1491,10 +1953,14 @@ impl<'a> Cpi<'a> {
         })
     }
 
-    /// Converts the CPI to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        format!(
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "{}/8010/{}{}/8011/{}",
             base_url.trim_end_matches('/'),
             self.company_prefix,
@@ -1502,10 +1968,25 @@ impl<'a> Cpi<'a> {
             self.serial_number
         )
     }
+
+    /// Converts the CPI to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Cpi<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
+    }
 }
 
 /// Lot-level GTIN (LGTIN) — class-level identification of a batch/lot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Lgtin<'a> {
     /// GS1 Company Prefix
     pub company_prefix: &'a str,
@@ -1548,13 +2029,24 @@ impl<'a> Lgtin<'a> {
         })
     }
 
-    /// Converts the LGTIN to its URN representation.
-    #[must_use]
-    pub fn to_urn(&self) -> String {
-        format!(
+    /// Writes the LGTIN URN to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_urn(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(
+            f,
             "urn:epc:class:lgtin:{}.{}{}.{}",
             self.company_prefix, self.indicator, self.item_ref, self.lot
         )
+    }
+
+    /// Converts the LGTIN to its URN representation.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_urn(&self) -> String {
+        self.to_string()
     }
 
     /// Parses an LGTIN from a GS1 Digital Link path structure.
@@ -1562,7 +2054,7 @@ impl<'a> Lgtin<'a> {
     ///
     /// # Errors
     ///
-    /// Returns `ParseError` if format is invalid.
+    /// Returns `ParseError` if format or check digit is invalid.
     pub fn from_digital_link(url: &'a str, prefix_len: usize) -> Result<Self, ParseError> {
         let (gtin, lot) = gtin_with_qualifier(url, "10")?;
         if prefix_len >= 13 {
@@ -1576,19 +2068,39 @@ impl<'a> Lgtin<'a> {
         })
     }
 
-    /// Converts the LGTIN to a Digital Link URL.
-    #[must_use]
-    pub fn to_digital_link(&self, base_url: &str) -> String {
-        let gtin_without_check =
-            format!("{}{}{}", self.indicator, self.company_prefix, self.item_ref);
-        let check_digit = calculate_check_digit(&gtin_without_check);
-        format!(
-            "{}/01/{}{}/10/{}",
+    /// Writes the GS1 Digital Link URL to any [`core::fmt::Write`] target without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`core::fmt::Error`] if writing to `f` fails.
+    pub fn write_digital_link(&self, base_url: &str, f: &mut impl fmt::Write) -> fmt::Result {
+        let check_digit =
+            calculate_check_digit_parts(&[self.indicator, self.company_prefix, self.item_ref]);
+        write!(
+            f,
+            "{}/01/{}{}{}{}/10/{}",
             base_url.trim_end_matches('/'),
-            gtin_without_check,
+            self.indicator,
+            self.company_prefix,
+            self.item_ref,
             check_digit,
             self.lot
         )
+    }
+
+    /// Converts the LGTIN to a Digital Link URL.
+    #[cfg(feature = "alloc")]
+    #[must_use]
+    pub fn to_digital_link(&self, base_url: &str) -> String {
+        let mut out = String::new();
+        let _ = self.write_digital_link(base_url, &mut out);
+        out
+    }
+}
+
+impl fmt::Display for Lgtin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_urn(f)
     }
 }
 
@@ -1611,6 +2123,7 @@ fn gtin_with_qualifier<'a>(
     if gtin.len() != 14 || !is_ascii_digits(gtin) {
         return Err(ParseError::InvalidFormat);
     }
+    verify_check_digit(gtin)?;
     Ok((gtin, value))
 }
 
@@ -1619,20 +2132,40 @@ fn gtin_with_qualifier<'a>(
 /// Numeric identifier segments must be validated with this before any byte
 /// slicing: it guarantees every byte is a char boundary and rejects garbage
 /// that would otherwise produce nonsense identifiers.
-fn is_ascii_digits(s: &str) -> bool {
+pub(crate) fn is_ascii_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Helper to calculate the GS1 Luhn-like check digit.
-fn calculate_check_digit(digits: &str) -> u32 {
-    let mut sum = 0;
-    // Iterate from right to left
-    for (i, char) in digits.chars().rev().enumerate() {
-        if let Some(digit) = char.to_digit(10) {
-            if i % 2 == 0 {
-                sum += digit * 3;
-            } else {
-                sum += digit;
+/// Verifies the trailing GS1 Luhn-like check digit of a numeric GS1 key segment.
+pub(crate) fn verify_check_digit(digits_with_check: &str) -> Result<(), ParseError> {
+    if digits_with_check.len() < 2 || !is_ascii_digits(digits_with_check) {
+        return Err(ParseError::InvalidFormat);
+    }
+    let (body, check_str) = digits_with_check.split_at(digits_with_check.len() - 1);
+    let expected = calculate_check_digit_parts(&[body]);
+    let actual = u32::from(check_str.as_bytes()[0] - b'0');
+    if actual != expected {
+        return Err(ParseError::InvalidCheckDigit);
+    }
+    Ok(())
+}
+
+/// Helper to calculate the GS1 Luhn-like check digit incrementally across slices
+/// without heap allocation.
+#[must_use]
+pub fn calculate_check_digit_parts(parts: &[&str]) -> u32 {
+    let mut sum = 0_u32;
+    let mut pos = 0_usize;
+    for part in parts.iter().rev() {
+        for &b in part.as_bytes().iter().rev() {
+            if b.is_ascii_digit() {
+                let digit = u32::from(b - b'0');
+                if pos.is_multiple_of(2) {
+                    sum += digit * 3;
+                } else {
+                    sum += digit;
+                }
+                pos += 1;
             }
         }
     }
@@ -1912,6 +2445,336 @@ mod tests {
             "Performance regression detected! 100k roundtrips took {elapsed:?}"
         );
     }
+
+    #[test]
+    fn test_display_copy_and_hash_across_all_keys() {
+        use std::collections::HashSet;
+
+        fn assert_copy_hash_display<T: Copy + std::hash::Hash + Eq + std::fmt::Display>(
+            val: T,
+            expected_urn: &str,
+        ) {
+            let copied = val;
+            let mut set = HashSet::new();
+            set.insert(copied);
+            assert!(set.contains(&val));
+            assert_eq!(val.to_string(), expected_urn);
+        }
+
+        let err = ParseError::InvalidFormat;
+        let mut errs = HashSet::new();
+        errs.insert(err);
+        assert!(errs.contains(&ParseError::InvalidFormat));
+
+        assert_copy_hash_display(
+            Sgtin::from_urn("urn:epc:id:sgtin:4012345.098765.12345").unwrap(),
+            "urn:epc:id:sgtin:4012345.098765.12345",
+        );
+        assert_copy_hash_display(
+            Sscc::from_urn("urn:epc:id:sscc:4012345.0123456789").unwrap(),
+            "urn:epc:id:sscc:4012345.0123456789",
+        );
+        assert_copy_hash_display(
+            Sgln::from_urn("urn:epc:id:sgln:4012345.00001.0").unwrap(),
+            "urn:epc:id:sgln:4012345.00001.0",
+        );
+        assert_copy_hash_display(
+            Grai::from_urn("urn:epc:id:grai:4012345.00001.12345").unwrap(),
+            "urn:epc:id:grai:4012345.00001.12345",
+        );
+        assert_copy_hash_display(
+            Giai::from_urn("urn:epc:id:giai:4012345.12345").unwrap(),
+            "urn:epc:id:giai:4012345.12345",
+        );
+        assert_copy_hash_display(
+            Pgln::from_urn("urn:epc:id:pgln:4012345.00000").unwrap(),
+            "urn:epc:id:pgln:4012345.00000",
+        );
+        assert_copy_hash_display(
+            Gdti::from_urn("urn:epc:id:gdti:4012345.11111.987").unwrap(),
+            "urn:epc:id:gdti:4012345.11111.987",
+        );
+        assert_copy_hash_display(
+            Gsrn::from_urn("urn:epc:id:gsrn:4012345.0000098765").unwrap(),
+            "urn:epc:id:gsrn:4012345.0000098765",
+        );
+        assert_copy_hash_display(
+            Gsrnp::from_urn("urn:epc:id:gsrnp:4012345.0000098765").unwrap(),
+            "urn:epc:id:gsrnp:4012345.0000098765",
+        );
+        assert_copy_hash_display(
+            Sgcn::from_urn("urn:epc:id:sgcn:4012345.99999.1234").unwrap(),
+            "urn:epc:id:sgcn:4012345.99999.1234",
+        );
+        assert_copy_hash_display(
+            Ginc::from_urn("urn:epc:id:ginc:4012345.ABC123").unwrap(),
+            "urn:epc:id:ginc:4012345.ABC123",
+        );
+        assert_copy_hash_display(
+            Gsin::from_urn("urn:epc:id:gsin:4012345.999987654").unwrap(),
+            "urn:epc:id:gsin:4012345.999987654",
+        );
+        assert_copy_hash_display(
+            Itip::from_urn("urn:epc:id:itip:4012345.012345.01.02.987").unwrap(),
+            "urn:epc:id:itip:4012345.012345.01.02.987",
+        );
+        assert_copy_hash_display(
+            Upui::from_urn("urn:epc:id:upui:4012345.012345.9876").unwrap(),
+            "urn:epc:id:upui:4012345.012345.9876",
+        );
+        assert_copy_hash_display(
+            Cpi::from_urn("urn:epc:id:cpi:4012345.ABC123.9999").unwrap(),
+            "urn:epc:id:cpi:4012345.ABC123.9999",
+        );
+        assert_copy_hash_display(
+            Lgtin::from_urn("urn:epc:class:lgtin:4012345.012345.998877").unwrap(),
+            "urn:epc:class:lgtin:4012345.012345.998877",
+        );
+    }
+
+    #[test]
+    fn test_invalid_check_digit_rejected() {
+        assert_eq!(
+            Sgtin::from_digital_link("https://id.gs1.org/01/04012345987653/21/12345", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Sscc::from_digital_link("https://id.gs1.org/00/340123450123456785", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Sgln::from_digital_link("https://id.gs1.org/414/4012345000017", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Grai::from_digital_link("https://id.gs1.org/8003/0401234500001712345", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Pgln::from_digital_link("https://id.gs1.org/417/4012345000008", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Gdti::from_digital_link("https://id.gs1.org/253/4012345111119987", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Gsrn::from_digital_link("https://id.gs1.org/8018/401234500000987659", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Gsrnp::from_digital_link("https://id.gs1.org/8017/401234500000987659", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Sgcn::from_digital_link("https://id.gs1.org/255/40123459999991234", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Gsin::from_digital_link("https://id.gs1.org/402/40123459999876549", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Itip::from_digital_link("https://id.gs1.org/8006/040123451234590102/21/987", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Upui::from_digital_link("https://id.gs1.org/01/04012345123459/235/9876", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+        assert_eq!(
+            Lgtin::from_digital_link("https://id.gs1.org/01/04012345123459/10/998877", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+    }
+
+    #[test]
+    fn test_zero_alloc_write_methods() {
+        use core::fmt::Write;
+        struct StackBuf {
+            buf: [u8; 128],
+            len: usize,
+        }
+        impl Write for StackBuf {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                let bytes = s.as_bytes();
+                if self.len + bytes.len() > self.buf.len() {
+                    return Err(core::fmt::Error);
+                }
+                self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+                self.len += bytes.len();
+                Ok(())
+            }
+        }
+
+        let sgtin = Sgtin::from_urn("urn:epc:id:sgtin:4012345.098765.12345").unwrap();
+        let mut out = StackBuf {
+            buf: [0; 128],
+            len: 0,
+        };
+        sgtin
+            .write_digital_link("https://id.gs1.org", &mut out)
+            .unwrap();
+        assert_eq!(
+            core::str::from_utf8(&out.buf[..out.len]).unwrap(),
+            "https://id.gs1.org/01/04012345987652/21/12345"
+        );
+    }
+
+    #[test]
+    fn test_element_string_hri_and_fnc1() {
+        let hri = "(01)04012345987652(21)12345";
+        let key = parse_element_string(hri, 7).unwrap();
+        assert_eq!(key.to_urn(), "urn:epc:id:sgtin:4012345.098765.12345");
+        assert_eq!(key.to_element_string(), hri);
+        assert_eq!(key.to_fnc1_string(), "01040123459876522112345");
+
+        let fnc1 = "]C1010401234598765210LOT42\x1D";
+        let lgtin = parse_element_string(fnc1, 7).unwrap();
+        assert_eq!(lgtin.to_urn(), "urn:epc:class:lgtin:4012345.098765.LOT42");
+
+        let sscc = parse_element_string("(00)340123450123456784", 7).unwrap();
+        assert_eq!(sscc.to_urn(), "urn:epc:id:sscc:4012345.3012345678");
+
+        let sgln = parse_element_string("]d24144012345000016254987", 7).unwrap();
+        assert_eq!(sgln.to_urn(), "urn:epc:id:sgln:4012345.00001.987");
+
+        let cpi = parse_element_string("]C180104012345ABC123\x1D80119999", 7).unwrap();
+        assert_eq!(cpi.to_urn(), "urn:epc:id:cpi:4012345.ABC123.9999");
+
+        // Invalid check digit in Element String must fail
+        assert_eq!(
+            parse_element_string("(01)04012345987653(21)12345", 7),
+            Err(ParseError::InvalidCheckDigit)
+        );
+    }
+
+    #[test]
+    fn test_tds96_roundtrips() {
+        let sgtin = Sgtin::from_urn("urn:epc:id:sgtin:0614141.112345.400").unwrap();
+        let tag = Tds96::encode_sgtin96(3, sgtin).unwrap();
+        let hex = tag.to_hex();
+        let decoded = Tds96::from_hex(&hex).unwrap();
+        assert_eq!(decoded, tag);
+        assert_eq!(decoded.to_urn(), "urn:epc:id:sgtin:0614141.112345.400");
+        assert_eq!(
+            decoded.to_digital_link("https://id.gs1.org"),
+            sgtin.to_digital_link("https://id.gs1.org")
+        );
+
+        let sscc = Sscc::from_urn("urn:epc:id:sscc:4012345.3012345678").unwrap();
+        let tag = Tds96::encode_sscc96(1, sscc).unwrap();
+        assert_eq!(
+            Tds96::from_hex(&tag.to_hex()).unwrap().to_urn(),
+            sscc.to_urn()
+        );
+
+        let sgln = Sgln::from_urn("urn:epc:id:sgln:4012345.00001.42").unwrap();
+        let tag = Tds96::encode_sgln96(0, sgln).unwrap();
+        assert_eq!(
+            Tds96::from_hex(&tag.to_hex()).unwrap().to_urn(),
+            sgln.to_urn()
+        );
+
+        let returnable_asset = Grai::from_urn("urn:epc:id:grai:4012345.00001.12345").unwrap();
+        let tag = Tds96::encode_grai96(2, returnable_asset).unwrap();
+        assert_eq!(
+            Tds96::from_hex(&tag.to_hex()).unwrap().to_urn(),
+            returnable_asset.to_urn()
+        );
+
+        let individual_asset = Giai::from_urn("urn:epc:id:giai:4012345.12345").unwrap();
+        let tag = Tds96::encode_giai96(0, individual_asset).unwrap();
+        assert_eq!(
+            Tds96::from_hex(&tag.to_hex()).unwrap().to_urn(),
+            individual_asset.to_urn()
+        );
+
+        // Reject invalid header, partition 7, and non-zero SSCC reserved bits
+        assert_eq!(
+            Tds96::from_hex("FF0000000000000000000000"),
+            Err(ParseError::InvalidPrefix)
+        );
+        assert_eq!(
+            Tds96::from_hex("301C00000000000000000000"),
+            Err(ParseError::InvalidFormat)
+        );
+        assert_eq!(
+            Tds96::from_hex("311400000000000000000001"),
+            Err(ParseError::InvalidFormat)
+        );
+    }
+
+    mod prop_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn digits_strategy(len: usize) -> impl Strategy<Value = String> {
+            proptest::collection::vec(0_u8..10, len)
+                .prop_map(|v| v.into_iter().map(|d| (b'0' + d) as char).collect())
+        }
+
+        proptest! {
+            #[test]
+            fn prop_sgtin_urn_dl_element_tds_roundtrip(
+                prefix_len in 6_usize..=12,
+                serial in 0_u64..1_000_000_000,
+                filter in 0_u8..=7,
+            ) {
+                let item_digits = 13 - prefix_len;
+                let cp = "4".repeat(prefix_len);
+                let ind_and_item = "1".repeat(item_digits);
+                let urn = format!("urn:epc:id:sgtin:{cp}.{ind_and_item}.{serial}");
+
+                let parsed = Sgtin::from_urn(&urn).unwrap();
+                let dl = parsed.to_digital_link("https://id.gs1.org");
+                let from_dl = Sgtin::from_digital_link(&dl, prefix_len).unwrap();
+                prop_assert_eq!(from_dl.to_urn(), urn.clone());
+
+                let es = Gs1Key::Sgtin(parsed).to_element_string();
+                let from_es = parse_element_string(&es, prefix_len).unwrap();
+                prop_assert_eq!(from_es.to_urn(), urn.clone());
+
+                let tds = Tds96::encode_sgtin96(filter, parsed).unwrap();
+                let from_tds = Tds96::from_hex(&tds.to_hex()).unwrap();
+                prop_assert_eq!(from_tds.to_urn(), urn);
+            }
+
+            #[test]
+            fn prop_sscc_roundtrip(prefix_len in 6_usize..=12, filter in 0_u8..=7) {
+                let serial_len = 17 - prefix_len;
+                let cp = "5".repeat(prefix_len);
+                let ext_and_ref = "2".repeat(serial_len);
+                let urn = format!("urn:epc:id:sscc:{cp}.{ext_and_ref}");
+                let parsed = Sscc::from_urn(&urn).unwrap();
+                let dl = parsed.to_digital_link("https://id.gs1.org");
+                prop_assert_eq!(Sscc::from_digital_link(&dl, prefix_len).unwrap().to_urn(), urn.clone());
+                let tds = Tds96::encode_sscc96(filter, parsed).unwrap();
+                prop_assert_eq!(Tds96::from_hex(&tds.to_hex()).unwrap().to_urn(), urn);
+            }
+
+            #[test]
+            fn prop_sgln_and_grai_digits_roundtrip(
+                cp in digits_strategy(7),
+                loc in digits_strategy(5),
+                serial in 0_u64..100_000,
+            ) {
+                let sgln_urn = format!("urn:epc:id:sgln:{cp}.{loc}.{serial}");
+                let sgln = Sgln::from_urn(&sgln_urn).unwrap();
+                let dl = sgln.to_digital_link("https://id.gs1.org");
+                prop_assert_eq!(Sgln::from_digital_link(&dl, 7).unwrap().to_urn(), sgln_urn.clone());
+                let tds = Tds96::encode_sgln96(0, sgln).unwrap();
+                prop_assert_eq!(Tds96::from_hex(&tds.to_hex()).unwrap().to_urn(), sgln_urn);
+
+                let grai_urn = format!("urn:epc:id:grai:{cp}.{loc}.{serial}");
+                let grai = Grai::from_urn(&grai_urn).unwrap();
+                let grai_dl = grai.to_digital_link("https://id.gs1.org");
+                prop_assert_eq!(Grai::from_digital_link(&grai_dl, 7).unwrap().to_urn(), grai_urn.clone());
+                let grai_tds = Tds96::encode_grai96(1, grai).unwrap();
+                prop_assert_eq!(Tds96::from_hex(&grai_tds.to_hex()).unwrap().to_urn(), grai_urn);
+            }
+        }
+    }
 }
 
 #[cfg(feature = "wasm")]
@@ -2066,4 +2929,28 @@ pub fn translate_dl_to_urn_wasm(dl: &str, prefix_len: usize) -> Result<String, S
     } else {
         Err("Could not detect GS1 Application Identifier (AI) in Digital Link path (expected e.g. /01/, /00/, /414/, /8003/, /8004/)".to_string())
     }
+}
+
+/// Decodes a 24-character hex GS1 TDS 96-bit RFID EPC tag into an EPC URN in WebAssembly.
+///
+/// # Errors
+/// Returns an error string if decoding fails.
+#[cfg(feature = "wasm")]
+#[wasm_bindgen]
+pub fn decode_tds96_hex_wasm(hex: &str) -> Result<String, String> {
+    Tds96::from_hex(hex)
+        .map(|t| t.to_urn())
+        .map_err(|e| format!("Failed to decode TDS-96 hex: {e}"))
+}
+
+/// Parses a GS1 Element String (HRI or FNC1) into an EPC URN in WebAssembly.
+///
+/// # Errors
+/// Returns an error string if parsing or check digit verification fails.
+#[cfg(feature = "wasm")]
+#[wasm_bindgen]
+pub fn parse_element_string_to_urn_wasm(input: &str, prefix_len: usize) -> Result<String, String> {
+    parse_element_string(input, prefix_len)
+        .map(|k| k.to_urn())
+        .map_err(|e| format!("Failed to parse Element String: {e}"))
 }

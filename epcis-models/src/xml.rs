@@ -61,16 +61,13 @@ fn parse_tree(xml: &str) -> Result<(XmlNode, Namespaces), EpcisModelError> {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 let is_empty = matches!(event, Event::Empty(_));
                 let mut node = XmlNode {
-                    name: String::from_utf8_lossy(e.name().as_ref()).into_owned(),
+                    name: e.name().as_ref().to_owned(),
                     ..XmlNode::default()
                 };
                 for attr in e.attributes().flatten() {
-                    let key = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
+                    let key = attr.key.as_ref().to_owned();
                     let val = attr
-                        .decoded_and_normalized_value(
-                            quick_xml::XmlVersion::Implicit1_0,
-                            reader.decoder(),
-                        )
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                         .map_err(|err| EpcisModelError::InvalidXml(err.to_string()))?
                         .into_owned();
                     if let Some(prefix) = key.strip_prefix("xmlns:") {
@@ -98,11 +95,9 @@ fn parse_tree(xml: &str) -> Result<(XmlNode, Namespaces), EpcisModelError> {
             }
             Event::Text(ref e) => {
                 if let Some(node) = stack.last_mut() {
-                    let decoded = e
-                        .decode()
-                        .map_err(|err| EpcisModelError::InvalidXml(err.to_string()))?;
-                    let unescaped = quick_xml::escape::unescape(decoded.as_ref())
-                        .unwrap_or(std::borrow::Cow::Borrowed(decoded.as_ref()));
+                    let raw = e.as_ref();
+                    let unescaped =
+                        quick_xml::escape::unescape(raw).unwrap_or(std::borrow::Cow::Borrowed(raw));
                     let trimmed = unescaped.trim();
                     if !trimmed.is_empty() {
                         node.text.push_str(trimmed);
@@ -361,6 +356,19 @@ fn event_to_json(node: &XmlNode) -> Value {
             error_declaration_to_json(child)
         } else if local == "ilmd" {
             generic_value(child)
+        } else if local == "certificationInfo" {
+            let entry = Value::String(child.text.clone());
+            match map.get_mut("certificationInfo") {
+                Some(Value::Array(arr)) => arr.push(entry),
+                Some(existing) => {
+                    let prev = existing.take();
+                    *existing = Value::Array(vec![prev, entry]);
+                }
+                None => {
+                    map.insert("certificationInfo".to_string(), entry);
+                }
+            }
+            continue;
         } else if child.name.contains(':') {
             // Foreign-namespace user extension: keep the prefixed name.
             map.insert(child.name.clone(), generic_value(child));

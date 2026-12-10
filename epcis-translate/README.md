@@ -1,6 +1,6 @@
 # epcis-translate
 
-High-performance, zero-allocation bidirectional translators for GS1 identifiers (SGTIN, SSCC, SGLN, GRAI, GIAI) between EPC URN and GS1 Digital Link path formats.
+High-performance, zero-allocation bidirectional translators for all 16 GS1 identifier keys between EPC URN and GS1 Digital Link path formats, with zero runtime dependencies in default mode.
 
 ## Features
 
@@ -34,9 +34,20 @@ fn main() {
 
 - **SGTIN** (Serialized Global Trade Item Number)
 - **SSCC** (Serial Shipping Container Code)
-- **SGLN** (Global Location Number)
+- **SGLN** (Global Location Number with optional extension)
 - **GRAI** (Global Returnable Asset Identifier)
 - **GIAI** (Global Individual Asset Identifier)
+- **PGLN** (Party Global Location Number)
+- **GDTI** (Global Document Type Identifier)
+- **GSRN** (Global Service Relation Number — Recipient)
+- **GSRNP** (Global Service Relation Number — Provider)
+- **SGCN** (Serialized Global Coupon Number)
+- **GINC** (Global Identification Number for Consignment)
+- **GSIN** (Global Shipment Identification Number)
+- **ITIP** (Individual Trade Item Piece)
+- **UPUI** (Unit Pack Identifier)
+- **CPI** (Component / Part Identifier)
+- **LGTIN** (Lot-level GTIN, class-level)
 
 ## License
 

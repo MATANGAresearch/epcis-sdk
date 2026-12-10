@@ -1,6 +1,6 @@
 # `epcis-cli`
 
-A command line utility for working with GS1 EPCIS 2.0 events. It supports generating canonical pre-hashes, final SHA-256 hashes, and translating GS1 visibility keys between EPC URN and Digital Link formats.
+A command line utility for working with GS1 EPCIS 2.0 events. It supports generating canonical pre-hashes and `ni:///...` hashes (SHA-2 / SHA-3 across CBV 1.2, 2.0, 2.1), validating documents, and translating GS1 visibility keys between EPC URNs, Digital Links, GS1 Element Strings, and 96-bit UHF RFID TDS hex.
 
 ---
 
@@ -23,14 +23,20 @@ Arguments:
   [FILE]  File path to parse (use "-" or omit to read from standard input)
 
 Options:
-  -p, --prehash          Print the canonical pre-hash string instead of the hash URN
-  -e, --enforce-format   Force input format: "json" or "xml"
-  -t, --translate <KEY>  Translate a GS1 key between EPC URN and Digital Link formats
-  -l, --prefix-len <LEN> The company prefix length to use for Digital Link translation [default: 7]
-      --cbv-1-2          Use legacy CBV 1.2 rules (omits user extensions from hashing)
-      --base-url <URL>   The base URL to use when translating URN to Digital Link [default: https://id.gs1.org]
-  -h, --help             Print help
-  -V, --version          Print version
+  -p, --prehash                   Print the canonical pre-hash string instead of the hash URN
+  -e, --enforce-format <FORMAT>   Force input format: "json" or "xml"
+  -t, --translate <KEY>           Translate an EPC URN, Digital Link, TDS-96 hex, or Element String
+      --to-rfid                   Convert translated key to 24-hex GS1 TDS-96 RFID tag
+      --filter <FILTER>           3-bit RFID filter value (0..=7) used with --to-rfid [default: 0]
+      --to-element-string         Convert translated key to parenthesized GS1 Element String
+      --validate                  Validate EPCIS 2.0 document schema and normative rules
+  -l, --prefix-len <LEN>          Company prefix length for DL/Element String parsing [default: 7]
+      --cbv-1-2                   Use legacy CBV 1.2 rules (omits user extensions from hashing)
+      --cbv-version <VER>         Select CBV version: "1.2", "2.0", or "2.1"
+      --algorithm <ALGO>          Digest algorithm (sha-224, sha-256, sha-384, sha-512, sha3-256, sha3-384, sha3-512) [default: sha-256]
+      --base-url <URL>            Base URL for Digital Link translation [default: https://id.gs1.org]
+  -h, --help                      Print help
+  -V, --version                   Print version
 ```
 
 ---
@@ -53,8 +59,25 @@ Options:
 
 * **Digital Link to URN** (specifying custom company prefix length of 10):
   ```bash
-  epcis-cli -l 10 --translate "https://id.gs1.org/01/04012345678904/21/12345"
+  epcis-cli -l 10 --translate "https://id.gs1.org/01/04012345678901/21/12345"
   # Output: urn:epc:id:sgtin:4012345678.90.12345
+  ```
+
+* **URN to 96-bit UHF RFID TDS Hex & Back**:
+  ```bash
+  epcis-cli --translate "urn:epc:id:sgtin:4012345.098765.12345" --to-rfid --filter 3
+  ```
+
+* **GS1 Element String (Barcode HRI / FNC1) to URN**:
+  ```bash
+  epcis-cli --translate "(01)04012345987652(21)12345"
+  # Output: urn:epc:id:sgtin:4012345.098765.12345
+  ```
+
+* **Validate Document & Hash with CBV 2.1 + SHA3-256**:
+  ```bash
+  epcis-cli --validate document.jsonld
+  epcis-cli --cbv-version 2.1 --algorithm sha3-256 document.xml
   ```
 
 ---

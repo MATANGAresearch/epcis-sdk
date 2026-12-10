@@ -1,20 +1,119 @@
 //! EPCIS 2.0 event model definitions.
 
-#![deny(missing_docs)]
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-#![allow(clippy::module_name_repetitions)]
-
 use crate::cbv::{BizStep, Disposition};
 use crate::types::{
-    Action, BizLocation, BizTransaction, Destination, Epc, ErrorDeclaration, QuantityElement,
-    ReadPoint, SensorElement, Source,
+    Action, BizLocation, BizTransaction, CertificationInfo, Destination, Epc, ErrorDeclaration,
+    QuantityElement, ReadPoint, SensorElement, Source,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Persistent disposition settings for tracking updates in an `ObjectEvent`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+macro_rules! impl_common_event_builders {
+    ($Event:ident) => {
+        impl $Event {
+            /// Sets `recordTime`.
+            #[must_use]
+            pub fn with_record_time(mut self, record_time: DateTime<Utc>) -> Self {
+                self.record_time = Some(record_time);
+                self
+            }
+
+            /// Sets `eventID`.
+            #[must_use]
+            pub fn with_event_id(mut self, event_id: impl Into<String>) -> Self {
+                self.event_id = Some(event_id.into());
+                self
+            }
+
+            /// Sets `errorDeclaration`.
+            #[must_use]
+            pub fn with_error_declaration(mut self, error_declaration: ErrorDeclaration) -> Self {
+                self.error_declaration = Some(error_declaration);
+                self
+            }
+
+            /// Sets `certificationInfo`.
+            #[must_use]
+            pub fn with_certification_info(
+                mut self,
+                certification_info: impl Into<CertificationInfo>,
+            ) -> Self {
+                self.certification_info = Some(certification_info.into());
+                self
+            }
+
+            /// Sets `bizStep`.
+            #[must_use]
+            pub fn with_biz_step(mut self, biz_step: impl Into<BizStep>) -> Self {
+                self.biz_step = Some(biz_step.into());
+                self
+            }
+
+            /// Sets `disposition`.
+            #[must_use]
+            pub fn with_disposition(mut self, disposition: impl Into<Disposition>) -> Self {
+                self.disposition = Some(disposition.into());
+                self
+            }
+
+            /// Sets `readPoint`.
+            #[must_use]
+            pub fn with_read_point(mut self, read_point: ReadPoint) -> Self {
+                self.read_point = Some(read_point);
+                self
+            }
+
+            /// Sets `bizLocation`.
+            #[must_use]
+            pub fn with_biz_location(mut self, biz_location: BizLocation) -> Self {
+                self.biz_location = Some(biz_location);
+                self
+            }
+
+            /// Sets `bizTransactionList`.
+            #[must_use]
+            pub fn with_biz_transaction_list(mut self, list: Vec<BizTransaction>) -> Self {
+                self.biz_transaction_list = Some(list);
+                self
+            }
+
+            /// Sets `sourceList`.
+            #[must_use]
+            pub fn with_source_list(mut self, list: Vec<Source>) -> Self {
+                self.source_list = Some(list);
+                self
+            }
+
+            /// Sets `destinationList`.
+            #[must_use]
+            pub fn with_destination_list(mut self, list: Vec<Destination>) -> Self {
+                self.destination_list = Some(list);
+                self
+            }
+
+            /// Sets `sensorElementList`.
+            #[must_use]
+            pub fn with_sensor_element_list(mut self, list: Vec<SensorElement>) -> Self {
+                self.sensor_element_list = Some(list);
+                self
+            }
+
+            /// Inserts a single namespace-qualified extension key/value pair.
+            #[must_use]
+            pub fn with_extension(
+                mut self,
+                key: impl Into<String>,
+                value: serde_json::Value,
+            ) -> Self {
+                self.extensions.insert(key.into(), value);
+                self
+            }
+        }
+    };
+}
+
+/// Persistent disposition settings for tracking updates in an `ObjectEvent` or `TransformationEvent`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistentDisposition {
     /// List of dispositions to unset
@@ -40,7 +139,7 @@ pub struct PersistentDisposition {
 /// );
 /// assert_eq!(event.action, Action::Observe);
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectEvent {
     /// Date and time when the event occurred
@@ -61,6 +160,9 @@ pub struct ObjectEvent {
     /// Error declaration for corrective events
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_declaration: Option<ErrorDeclaration>,
+    /// Certification information URI(s) relevant to the event
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certification_info: Option<CertificationInfo>,
 
     /// Action specifying lifecycle state change
     pub action: Action,
@@ -110,13 +212,14 @@ pub struct ObjectEvent {
 impl ObjectEvent {
     /// Creates a new `ObjectEvent` with required properties.
     #[must_use]
-    pub fn new(event_time: DateTime<Utc>, tz_offset: String, action: Action) -> Self {
+    pub fn new(event_time: DateTime<Utc>, tz_offset: impl Into<String>, action: Action) -> Self {
         Self {
             event_time,
-            event_time_zone_offset: tz_offset,
+            event_time_zone_offset: tz_offset.into(),
             record_time: None,
             event_id: None,
             error_declaration: None,
+            certification_info: None,
             action,
             epc_list: None,
             quantity_list: None,
@@ -133,7 +236,40 @@ impl ObjectEvent {
             extensions: serde_json::Map::new(),
         }
     }
+
+    /// Sets `epcList`.
+    #[must_use]
+    pub fn with_epc_list(mut self, epc_list: Vec<Epc>) -> Self {
+        self.epc_list = Some(epc_list);
+        self
+    }
+
+    /// Sets `quantityList`.
+    #[must_use]
+    pub fn with_quantity_list(mut self, quantity_list: Vec<QuantityElement>) -> Self {
+        self.quantity_list = Some(quantity_list);
+        self
+    }
+
+    /// Sets `persistentDisposition`.
+    #[must_use]
+    pub fn with_persistent_disposition(
+        mut self,
+        persistent_disposition: PersistentDisposition,
+    ) -> Self {
+        self.persistent_disposition = Some(persistent_disposition);
+        self
+    }
+
+    /// Sets `ilmd` (instance/lot master data).
+    #[must_use]
+    pub fn with_ilmd(mut self, ilmd: serde_json::Map<String, serde_json::Value>) -> Self {
+        self.ilmd = Some(ilmd);
+        self
+    }
 }
+
+impl_common_event_builders!(ObjectEvent);
 
 /// An `AggregationEvent` captures an event where objects are aggregated into a parent container.
 ///
@@ -146,18 +282,19 @@ impl ObjectEvent {
 /// let parent = Epc::try_from("urn:epc:id:sscc:4012345.0123456789").unwrap();
 /// let child = Epc::try_from("urn:epc:id:sgtin:4012345.098765.12345").unwrap();
 ///
-/// let mut event = AggregationEvent::new(
+/// let event = AggregationEvent::new(
 ///     Utc::now(),
-///     "+00:00".to_string(),
+///     "+00:00",
 ///     Action::Add
-/// );
-/// event.parent_id = Some(parent);
-/// event.child_e_p_cs = Some(vec![child]);
+/// )
+/// .with_parent_id(parent)
+/// .with_child_epcs(vec![child]);
 ///
 /// assert_eq!(event.action, Action::Add);
 /// assert!(event.parent_id.is_some());
+/// assert!(event.child_epcs.is_some());
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AggregationEvent {
     /// Date and time when the event occurred
@@ -178,6 +315,9 @@ pub struct AggregationEvent {
     /// Error declaration details
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_declaration: Option<ErrorDeclaration>,
+    /// Certification information URI(s) relevant to the event
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certification_info: Option<CertificationInfo>,
 
     /// Action specifying parent-child state change (ADD, DELETE, OBSERVE)
     pub action: Action,
@@ -185,8 +325,8 @@ pub struct AggregationEvent {
     #[serde(rename = "parentID", skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<Epc>,
     /// List of child EPCs
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub child_e_p_cs: Option<Vec<Epc>>,
+    #[serde(rename = "childEPCs", skip_serializing_if = "Option::is_none")]
+    pub child_epcs: Option<Vec<Epc>>,
     /// List of child quantities
     #[serde(skip_serializing_if = "Option::is_none")]
     pub child_quantity_list: Option<Vec<QuantityElement>>,
@@ -224,16 +364,17 @@ pub struct AggregationEvent {
 impl AggregationEvent {
     /// Creates a new `AggregationEvent` with required properties.
     #[must_use]
-    pub fn new(event_time: DateTime<Utc>, tz_offset: String, action: Action) -> Self {
+    pub fn new(event_time: DateTime<Utc>, tz_offset: impl Into<String>, action: Action) -> Self {
         Self {
             event_time,
-            event_time_zone_offset: tz_offset,
+            event_time_zone_offset: tz_offset.into(),
             record_time: None,
             event_id: None,
             error_declaration: None,
+            certification_info: None,
             action,
             parent_id: None,
-            child_e_p_cs: None,
+            child_epcs: None,
             child_quantity_list: None,
             biz_step: None,
             disposition: None,
@@ -246,7 +387,30 @@ impl AggregationEvent {
             extensions: serde_json::Map::new(),
         }
     }
+
+    /// Sets `parentID`.
+    #[must_use]
+    pub fn with_parent_id(mut self, parent_id: Epc) -> Self {
+        self.parent_id = Some(parent_id);
+        self
+    }
+
+    /// Sets `childEPCs`.
+    #[must_use]
+    pub fn with_child_epcs(mut self, child_epcs: Vec<Epc>) -> Self {
+        self.child_epcs = Some(child_epcs);
+        self
+    }
+
+    /// Sets `childQuantityList`.
+    #[must_use]
+    pub fn with_child_quantity_list(mut self, list: Vec<QuantityElement>) -> Self {
+        self.child_quantity_list = Some(list);
+        self
+    }
 }
+
+impl_common_event_builders!(AggregationEvent);
 
 /// A `TransformationEvent` captures the consumption of input items and the creation of output items.
 ///
@@ -259,17 +423,17 @@ impl AggregationEvent {
 /// let input = Epc::try_from("urn:epc:id:sgtin:4012345.098765.11111").unwrap();
 /// let output = Epc::try_from("urn:epc:id:sgtin:4012345.098765.22222").unwrap();
 ///
-/// let mut event = TransformationEvent::new(
+/// let event = TransformationEvent::new(
 ///     Utc::now(),
-///     "+00:00".to_string()
-/// );
-/// event.input_e_p_c_list = Some(vec![input]);
-/// event.output_e_p_c_list = Some(vec![output]);
+///     "+00:00"
+/// )
+/// .with_input_epc_list(vec![input])
+/// .with_output_epc_list(vec![output]);
 ///
-/// assert!(event.input_e_p_c_list.is_some());
-/// assert!(event.output_e_p_c_list.is_some());
+/// assert!(event.input_epc_list.is_some());
+/// assert!(event.output_epc_list.is_some());
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransformationEvent {
     /// Date and time when the event occurred
@@ -290,16 +454,19 @@ pub struct TransformationEvent {
     /// Error declaration details
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_declaration: Option<ErrorDeclaration>,
+    /// Certification information URI(s) relevant to the event
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certification_info: Option<CertificationInfo>,
 
     /// Input item EPCs
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub input_e_p_c_list: Option<Vec<Epc>>,
+    #[serde(rename = "inputEPCList", skip_serializing_if = "Option::is_none")]
+    pub input_epc_list: Option<Vec<Epc>>,
     /// Input item quantities
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_quantity_list: Option<Vec<QuantityElement>>,
     /// Output item EPCs
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_e_p_c_list: Option<Vec<Epc>>,
+    #[serde(rename = "outputEPCList", skip_serializing_if = "Option::is_none")]
+    pub output_epc_list: Option<Vec<Epc>>,
     /// Output item quantities
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_quantity_list: Option<Vec<QuantityElement>>,
@@ -331,6 +498,9 @@ pub struct TransformationEvent {
     /// Sensor element list
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensor_element_list: Option<Vec<SensorElement>>,
+    /// Persistent state changes of disposition for output objects
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persistent_disposition: Option<PersistentDisposition>,
     /// Instance/lot master data describing the outputs (namespace-qualified entries)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ilmd: Option<serde_json::Map<String, serde_json::Value>>,
@@ -343,16 +513,17 @@ pub struct TransformationEvent {
 impl TransformationEvent {
     /// Creates a new `TransformationEvent` with required properties.
     #[must_use]
-    pub fn new(event_time: DateTime<Utc>, tz_offset: String) -> Self {
+    pub fn new(event_time: DateTime<Utc>, tz_offset: impl Into<String>) -> Self {
         Self {
             event_time,
-            event_time_zone_offset: tz_offset,
+            event_time_zone_offset: tz_offset.into(),
             record_time: None,
             event_id: None,
             error_declaration: None,
-            input_e_p_c_list: None,
+            certification_info: None,
+            input_epc_list: None,
             input_quantity_list: None,
-            output_e_p_c_list: None,
+            output_epc_list: None,
             output_quantity_list: None,
             transformation_id: None,
             biz_step: None,
@@ -363,14 +534,69 @@ impl TransformationEvent {
             source_list: None,
             destination_list: None,
             sensor_element_list: None,
+            persistent_disposition: None,
             ilmd: None,
             extensions: serde_json::Map::new(),
         }
     }
+
+    /// Sets `inputEPCList`.
+    #[must_use]
+    pub fn with_input_epc_list(mut self, list: Vec<Epc>) -> Self {
+        self.input_epc_list = Some(list);
+        self
+    }
+
+    /// Sets `inputQuantityList`.
+    #[must_use]
+    pub fn with_input_quantity_list(mut self, list: Vec<QuantityElement>) -> Self {
+        self.input_quantity_list = Some(list);
+        self
+    }
+
+    /// Sets `outputEPCList`.
+    #[must_use]
+    pub fn with_output_epc_list(mut self, list: Vec<Epc>) -> Self {
+        self.output_epc_list = Some(list);
+        self
+    }
+
+    /// Sets `outputQuantityList`.
+    #[must_use]
+    pub fn with_output_quantity_list(mut self, list: Vec<QuantityElement>) -> Self {
+        self.output_quantity_list = Some(list);
+        self
+    }
+
+    /// Sets `transformationID`.
+    #[must_use]
+    pub fn with_transformation_id(mut self, transformation_id: impl Into<String>) -> Self {
+        self.transformation_id = Some(transformation_id.into());
+        self
+    }
+
+    /// Sets `persistentDisposition`.
+    #[must_use]
+    pub fn with_persistent_disposition(
+        mut self,
+        persistent_disposition: PersistentDisposition,
+    ) -> Self {
+        self.persistent_disposition = Some(persistent_disposition);
+        self
+    }
+
+    /// Sets `ilmd` (instance/lot master data).
+    #[must_use]
+    pub fn with_ilmd(mut self, ilmd: serde_json::Map<String, serde_json::Value>) -> Self {
+        self.ilmd = Some(ilmd);
+        self
+    }
 }
 
+impl_common_event_builders!(TransformationEvent);
+
 /// An `AssociationEvent` captures the assembly or disassembly of reusable assets.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssociationEvent {
     /// Date and time when the event occurred
@@ -391,6 +617,9 @@ pub struct AssociationEvent {
     /// Error declaration details
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_declaration: Option<ErrorDeclaration>,
+    /// Certification information URI(s) relevant to the event
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certification_info: Option<CertificationInfo>,
 
     /// Action specifying parent-child state change (ADD, DELETE, OBSERVE)
     pub action: Action,
@@ -398,8 +627,8 @@ pub struct AssociationEvent {
     #[serde(rename = "parentID", skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<Epc>,
     /// List of child EPCs
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub child_e_p_cs: Option<Vec<Epc>>,
+    #[serde(rename = "childEPCs", skip_serializing_if = "Option::is_none")]
+    pub child_epcs: Option<Vec<Epc>>,
     /// List of child quantities
     #[serde(skip_serializing_if = "Option::is_none")]
     pub child_quantity_list: Option<Vec<QuantityElement>>,
@@ -437,16 +666,17 @@ pub struct AssociationEvent {
 impl AssociationEvent {
     /// Creates a new `AssociationEvent` with required properties.
     #[must_use]
-    pub fn new(event_time: DateTime<Utc>, tz_offset: String, action: Action) -> Self {
+    pub fn new(event_time: DateTime<Utc>, tz_offset: impl Into<String>, action: Action) -> Self {
         Self {
             event_time,
-            event_time_zone_offset: tz_offset,
+            event_time_zone_offset: tz_offset.into(),
             record_time: None,
             event_id: None,
             error_declaration: None,
+            certification_info: None,
             action,
             parent_id: None,
-            child_e_p_cs: None,
+            child_epcs: None,
             child_quantity_list: None,
             biz_step: None,
             disposition: None,
@@ -459,10 +689,33 @@ impl AssociationEvent {
             extensions: serde_json::Map::new(),
         }
     }
+
+    /// Sets `parentID`.
+    #[must_use]
+    pub fn with_parent_id(mut self, parent_id: Epc) -> Self {
+        self.parent_id = Some(parent_id);
+        self
+    }
+
+    /// Sets `childEPCs`.
+    #[must_use]
+    pub fn with_child_epcs(mut self, child_epcs: Vec<Epc>) -> Self {
+        self.child_epcs = Some(child_epcs);
+        self
+    }
+
+    /// Sets `childQuantityList`.
+    #[must_use]
+    pub fn with_child_quantity_list(mut self, list: Vec<QuantityElement>) -> Self {
+        self.child_quantity_list = Some(list);
+        self
+    }
 }
 
+impl_common_event_builders!(AssociationEvent);
+
 /// A `TransactionEvent` captures items associated with a business transaction.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransactionEvent {
     /// Date and time when the event occurred
@@ -483,6 +736,9 @@ pub struct TransactionEvent {
     /// Error declaration details
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_declaration: Option<ErrorDeclaration>,
+    /// Certification information URI(s) relevant to the event
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certification_info: Option<CertificationInfo>,
 
     /// Action specifying parent-child state change
     pub action: Action,
@@ -529,13 +785,14 @@ pub struct TransactionEvent {
 impl TransactionEvent {
     /// Creates a new `TransactionEvent` with required properties.
     #[must_use]
-    pub fn new(event_time: DateTime<Utc>, tz_offset: String, action: Action) -> Self {
+    pub fn new(event_time: DateTime<Utc>, tz_offset: impl Into<String>, action: Action) -> Self {
         Self {
             event_time,
-            event_time_zone_offset: tz_offset,
+            event_time_zone_offset: tz_offset.into(),
             record_time: None,
             event_id: None,
             error_declaration: None,
+            certification_info: None,
             action,
             parent_id: None,
             epc_list: None,
@@ -551,10 +808,33 @@ impl TransactionEvent {
             extensions: serde_json::Map::new(),
         }
     }
+
+    /// Sets `parentID`.
+    #[must_use]
+    pub fn with_parent_id(mut self, parent_id: Epc) -> Self {
+        self.parent_id = Some(parent_id);
+        self
+    }
+
+    /// Sets `epcList`.
+    #[must_use]
+    pub fn with_epc_list(mut self, epc_list: Vec<Epc>) -> Self {
+        self.epc_list = Some(epc_list);
+        self
+    }
+
+    /// Sets `quantityList`.
+    #[must_use]
+    pub fn with_quantity_list(mut self, list: Vec<QuantityElement>) -> Self {
+        self.quantity_list = Some(list);
+        self
+    }
 }
 
+impl_common_event_builders!(TransactionEvent);
+
 /// Sum-type representing any EPCIS event.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum EPCISEvent {
     /// An `ObjectEvent` variant.
@@ -567,4 +847,34 @@ pub enum EPCISEvent {
     AssociationEvent(AssociationEvent),
     /// A `TransactionEvent` variant.
     TransactionEvent(TransactionEvent),
+}
+
+impl From<ObjectEvent> for EPCISEvent {
+    fn from(event: ObjectEvent) -> Self {
+        EPCISEvent::ObjectEvent(event)
+    }
+}
+
+impl From<AggregationEvent> for EPCISEvent {
+    fn from(event: AggregationEvent) -> Self {
+        EPCISEvent::AggregationEvent(event)
+    }
+}
+
+impl From<TransformationEvent> for EPCISEvent {
+    fn from(event: TransformationEvent) -> Self {
+        EPCISEvent::TransformationEvent(event)
+    }
+}
+
+impl From<AssociationEvent> for EPCISEvent {
+    fn from(event: AssociationEvent) -> Self {
+        EPCISEvent::AssociationEvent(event)
+    }
+}
+
+impl From<TransactionEvent> for EPCISEvent {
+    fn from(event: TransactionEvent) -> Self {
+        EPCISEvent::TransactionEvent(event)
+    }
 }

@@ -1,4 +1,4 @@
-//! All Digital Link parsers must return Err on malformed input, never panic,
+//! All Digital Link and GS1 Element String parsers must return Err on malformed input, never panic,
 //! for any prefix length.
 #![no_main]
 
@@ -27,5 +27,6 @@ fuzz_target!(|data: &[u8]| {
         let _ = Upui::from_digital_link(s, prefix_len).map(|k| k.to_urn());
         let _ = Cpi::from_digital_link(s, prefix_len).map(|k| k.to_urn());
         let _ = Lgtin::from_digital_link(s, prefix_len).map(|k| k.to_urn());
+        let _ = parse_element_string(s, prefix_len).map(|k| k.to_urn());
     }
 });

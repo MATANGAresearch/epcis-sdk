@@ -21,12 +21,14 @@ Every EPCIS event answers the **5 Ws and How**:
 
 ## Workspace Crates
 
-This workspace consists of four modular crates:
+This workspace contains six core Rust crates (plus a standalone [`epcis-py`](./epcis-py) PyO3 extension):
 
-1. **[`epcis-models`](./epcis-models)**: Type-safe event models (`ObjectEvent`, `AggregationEvent`, `TransformationEvent`, etc.) and strum-backed CBV (Core Business Vocabulary) enum systems. Fully serializable to and from JSON/JSON-LD and standard EPCIS 2.0 XML (`EPCISDocument::from_xml` / `to_xml`).
-2. **[`epcis-hash`](./epcis-hash)**: Deterministic, representation-agnostic canonical SHA-256 event hashing conforming to GS1 and `OpenEPCIS` specifications. Supports both XML and JSON/JSON-LD input payloads.
-3. **[`epcis-translate`](./epcis-translate)**: Zero-allocation, bidirectional translators for converting GS1 keys (SGTIN, SSCC, SGLN, GRAI, GIAI) between EPC URN and GS1 Digital Link path formats without heap allocation.
-4. **[`epcis-cli`](./epcis-cli)**: A command line binary wrapper for running event hashing and GS1 identifier translation directly from the terminal.
+1. **[`epcis-models`](./epcis-models)**: Type-safe EPCIS 2.0 event models (`ObjectEvent`, `AggregationEvent`, `TransformationEvent`, `AssociationEvent`, `TransactionEvent`) with fluent builders, full CBV 2.0 & IoT enums, `TimeZoneOffset`, `SensorReport::from_samples` / `SensorElement::from_window` telemetry aggregation, normative `.validate()`, and JSON-LD + optional `xml` serialization.
+2. **[`epcis-hash`](./epcis-hash)**: Deterministic canonical event pre-hashing (`CbvVersion::{Cbv1_2, Cbv2_0, Cbv2_1}`) and digest formatting (`Sha224`, `Sha256`, `Sha384`, `Sha512`, `Sha3_256`, `Sha3_384`, `Sha3_512`), plus `O(1)`-memory `XmlEventPrehashStream` and `NdjsonEventPrehashStream` iterators and WebAssembly bindings.
+3. **[`epcis-translate`](./epcis-translate)**: `#![no_std]`-compatible, zero-allocation bidirectional translators across all 16 GS1 EPC key schemes (EPC URN <-> GS1 Digital Link with GS1 check-digit validation), barcode GS1 Element Strings (`HRI` + raw FNC1 `\x1D` + symbology IDs), and GS1 TDS 2.0 96-bit UHF RFID binary/hex encoding (`SGTIN-96`, `SSCC-96`, `SGLN-96`, `GRAI-96`, `GIAI-96`).
+4. **[`epcis-client`](./epcis-client)**: Transport-agnostic EPCIS 2.0 Capture, Query (`EventQuery`, cursor pagination), and Standing Subscription protocol client with automatic `ni:///...` `eventID` hashing.
+5. **[`epcis-ffi`](./epcis-ffi)**: C ABI `cdylib` / `staticlib` shared library and [`epcis_sdk.h`](./epcis-ffi/include/epcis_sdk.h) header exposing identifier translation and streaming hashing to C/C++, Go, and embedded runtimes.
+6. **[`epcis-cli`](./epcis-cli)**: Terminal utility supporting key translation (URN, Digital Link, RFID TDS-96, Element Strings), document validation (`--validate`), configurable CBV versions/algorithms, and streaming XML hashing.
 
 A companion project, [`skippy-simulator`](https://github.com/MATANGAresearch/skippy-simulator), is a digital-twin event generator built on these crates that simulates production runs at the fictional Skippy Foods facility.
 
@@ -43,7 +45,8 @@ Because events can be serialized in different ways (differing whitespaces, key o
 
 ### Supported Formats & Versions
 * **Input Formats**: Generates canonical pre-hash strings from both **JSON-LD/JSON** (via `canonicalize_json`) and **XML** documents (via `canonicalize_xml`).
-* **Standard Versions**: Supports both the latest **CBV 2.0 / 2.1** standards (including user extensions, GS1 Digital Link conversions, and Web URI dictionary expansions) and legacy **CBV 1.2 / EPCIS 1.2** standards (where user extensions are excluded from canonical hashing). You can toggle between these modes using the `is_cbv_2_0` boolean parameter.
+* **Standard Versions & Algorithms**: Supports **CBV 2.1**, **CBV 2.0**, and legacy **CBV 1.2** via `CbvVersion` (`canonicalize_json_with_options`, `canonicalize_xml_with_options`), and SHA-2 (`sha-224`, `sha-256`, `sha-384`, `sha-512`) as well as SHA-3 (`sha3-256`, `sha3-384`, `sha3-512`) via `HashAlgorithm` and `HashOptions`.
+* **Streaming Mode**: `XmlEventPrehashStream` and `NdjsonEventPrehashStream` process events in `O(1)` memory for large gateway/batch streams.
 
 ### Canonical Property Order (CBV 2.0 / 2.1)
 The algorithm concatenates elements in this exact sequence:
@@ -133,9 +136,10 @@ Add the crates to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-epcis-models = "0.2.0"
-epcis-hash = "0.2.0"
-epcis-translate = "0.2.0"
+epcis-models = "0.3.0"
+epcis-hash = "0.3.0"
+epcis-translate = "0.3.0"
+epcis-client = "0.3.0"
 ```
 
 ### End-to-End Rust Example

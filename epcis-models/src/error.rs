@@ -17,4 +17,12 @@ pub enum EpcisModelError {
     /// Malformed or non-EPCIS XML document.
     #[error("invalid EPCIS XML: {0}")]
     InvalidXml(String),
+
+    /// Invalid EPCIS event time zone offset (expected `Z` or `[+-]HH:MM` within `±14:00`).
+    #[error("invalid timezone offset: {0}")]
+    InvalidTimezone(String),
+
+    /// Invalid sensor sample data (e.g. empty slice or non-finite reading).
+    #[error("invalid sensor data: {0}")]
+    InvalidSensorData(String),
 }

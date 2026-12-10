@@ -4,6 +4,35 @@ All notable changes to this workspace are documented here. Versions follow
 [Semantic Versioning](https://semver.org); while below 1.0.0, minor bumps may
 contain breaking changes.
 
+## 0.3.0 — 2026-12-10
+
+### Added
+
+- **`epcis-translate`**:
+  - `#![no_std]` support with `default = ["std"]`, `std = ["alloc"]`, `alloc = []`, and `wasm`.
+  - Zero-allocation `write_urn` / `write_digital_link` formatting methods on all 16 GS1 key types.
+  - GS1 Element String (`HRI` parenthesized & raw FNC1 `\x1D` + symbology IDs) parser/encoder (`element_string` module).
+  - GS1 TDS 2.0 96-bit UHF RFID binary/hex encoder and decoder (`tds::Tds96`: `SGTIN-96`, `SSCC-96`, `SGLN-96`, `GRAI-96`, `GIAI-96`).
+  - `ParseError::InvalidCheckDigit` validation across all check-digit-protected `from_digital_link` and Element String parsers.
+  - WASM exports (`decode_tds96_hex_wasm`, `parse_element_string_to_urn_wasm`) and `proptest` round-trip tests.
+- **`epcis-models`**:
+  - Optional `xml` feature (`default = ["xml"]`) gating `quick-xml` for lightweight JSON-only deployments.
+  - Typed CBV 2.0 & IoT vocabulary enums (`BizTransactionType`, `SourceDestType`, `ErrorReason`, `MeasurementType`, `SensorAlert`, `SensorComponent`), UN/CEFACT unit-of-measure constants (`uom`), and validated `TimeZoneOffset`.
+  - IoT telemetry aggregation helpers `SensorReport::from_samples` and `SensorElement::from_window`.
+  - Fluent `with_*` builders across all 5 event structs (`impl Into<String>` for timezone offset) and normative `.validate(&self) -> Result<(), Vec<ValidationError>>` across events, sensor records, and documents.
+- **`epcis-hash`**:
+  - Configurable `CbvVersion` (`Cbv1_2`, `Cbv2_0`, `Cbv2_1`), `HashAlgorithm` (`Sha224`, `Sha256`, `Sha384`, `Sha512`, `Sha3_256`, `Sha3_384`, `Sha3_512`), and `HashOptions` with `*_with_options` APIs and WASM wrappers.
+  - `O(1)`-memory `XmlEventPrehashStream` and `NdjsonEventPrehashStream` streaming pre-hash / hash iterators.
+  - Optional `xml` feature (`default = ["xml"]`) and unified URN normalization reusing `epcis-translate`.
+- **`epcis-client`**: New transport-agnostic EPCIS 2.0 Capture, Query (`EventQuery`, cursor pagination), and Standing Subscription crate with optional automatic `ni:///...` `eventID` generation.
+- **`epcis-ffi` & `epcis-py`**: New C ABI shared/static library (`epcis-ffi` + `include/epcis_sdk.h`) and standalone PyO3 + maturin Python bindings (`epcis-py`).
+- **`epcis-cli`, `fuzz`, CI & Licensing**: Added `--cbv-version`, `--algorithm`, `--validate`, TDS-96 RFID / Element String translation, streaming XML file hashing, expanded fuzz targets, `no_std`/`doc` CI checks, and `deny.toml`.
+
+### Changed (Breaking pre-1.0 cleanups)
+
+- **`epcis-models`**: Renamed `AggregationEvent::child_e_p_cs` and `AssociationEvent::child_e_p_cs` to `child_epcs`; renamed `TransformationEvent::input_e_p_c_list` / `output_e_p_c_list` to `input_epc_list` / `output_epc_list`; switched `BizTransaction.r#type`, `Source.r#type`, `Destination.r#type`, `ErrorDeclaration.reason`, and `SensorReport.{type, exception, component}` to typed CBV/IoT enums.
+- **`epcis-translate`**: Invalid check digits in Digital Link URLs now return `Err(ParseError::InvalidCheckDigit)` instead of succeeding silently.
+
 ## 0.2.0 — 2026-07-10
 
 This release fixes correctness bugs found in a full audit against the official

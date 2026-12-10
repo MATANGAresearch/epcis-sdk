@@ -47,13 +47,25 @@ jobs:
     - name: Run tests
       run: cargo test --workspace
 
-    - name: Build WASM feature
+    - name: Build WASM & feature-gated targets
       run: |
+        cargo check -p epcis-translate --no-default-features
+        cargo check -p epcis-translate --no-default-features --features alloc
+        cargo check -p epcis-models --no-default-features
+        cargo check -p epcis-hash --no-default-features
         cargo build -p epcis-translate --features wasm
         cargo build -p epcis-hash --features wasm
 
+    - name: Check documentation
+      run: cargo doc --workspace --no-deps
+
     - name: Check benchmarks compile
       run: cargo bench --no-run
+
+    - name: Check licenses and bans (cargo-deny)
+      uses: EmbarkStudios/cargo-deny-action@v2
+      with:
+        command: check licenses bans sources
 
   msrv:
     name: MSRV (1.88)
