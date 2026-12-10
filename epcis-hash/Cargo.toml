@@ -13,7 +13,7 @@ keywords = ["epcis", "gs1", "hash", "sha256", "canonicalization"]
 categories = ["encoding", "cryptography"]
 
 [dependencies]
-epcis-models = { workspace = true, default-features = false }
+epcis-models = { workspace = true }
 epcis-translate = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

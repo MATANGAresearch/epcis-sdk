@@ -32,9 +32,9 @@ wasm-bindgen = { version = "0.2.130" }
 criterion = { version = "0.8.2" }
 clap = { version = "4.6.10", features = ["derive"] }
 proptest = { version = "1.12.0" }
-epcis-models = { path = "./epcis-models", version = "0.3.0" }
+epcis-models = { path = "./epcis-models", version = "0.3.0", default-features = false }
 epcis-translate = { path = "./epcis-translate", version = "0.3.0" }
-epcis-hash = { path = "./epcis-hash", version = "0.3.0" }
+epcis-hash = { path = "./epcis-hash", version = "0.3.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

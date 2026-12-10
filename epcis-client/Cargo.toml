@@ -13,8 +13,8 @@ keywords = ["epcis", "gs1", "client", "capture", "query"]
 categories = ["api-bindings", "web-programming"]
 
 [dependencies]
-epcis-models = { workspace = true, default-features = false }
-epcis-hash = { workspace = true, default-features = false }
+epcis-models = { workspace = true }
+epcis-hash = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }

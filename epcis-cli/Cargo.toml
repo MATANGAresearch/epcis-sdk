@@ -10,8 +10,8 @@ description = "Command line interface for EPCIS event hashing and identifier tra
 readme = "README.md"
 
 [dependencies]
-epcis-models = { workspace = true }
-epcis-hash = { workspace = true }
+epcis-models = { workspace = true, features = ["xml"] }
+epcis-hash = { workspace = true, features = ["xml"] }
 epcis-translate = { workspace = true }
 clap = { workspace = true }
 serde_json = { workspace = true }

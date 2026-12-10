@@ -14,7 +14,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 epcis-translate = { workspace = true }
-epcis-hash = { workspace = true }
+epcis-hash = { workspace = true, features = ["xml"] }
 serde_json = { workspace = true }
 
 [lints]
